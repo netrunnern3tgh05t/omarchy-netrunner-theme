@@ -1,0 +1,36 @@
+#!/bin/bash
+
+# omarchy-netrunner-theme: put the NETRUNNER wordmark into Omarchy's branding
+# (screensaver + about) while Netrunner is active, and restore whatever was
+# there before when switching to any other theme.
+
+theme=$1
+branding="$HOME/.config/omarchy/branding"
+backup="$HOME/.local/state/netrunner/branding-backup"
+wordmark="$HOME/.config/omarchy/themes/netrunner/branding/netrunner.txt"
+files=(about.txt screensaver.txt)
+
+# omarchy-theme-set may run hooks while another run is still going; serialize.
+exec 9>"${XDG_RUNTIME_DIR:-/tmp}/netrunner-branding.lock"
+flock 9
+
+if [[ $theme == netrunner ]]; then
+  [[ -f $wordmark ]] || exit 0
+  mkdir -p "$branding" "$backup"
+  for f in "${files[@]}"; do
+    # Back up the user's own file only once, on the first switch to Netrunner.
+    if [[ ! -e $backup/$f ]]; then
+      if [[ -f $branding/$f ]]; then cp "$branding/$f" "$backup/$f"; else : >"$backup/$f.none"; fi
+    fi
+    cp "$wordmark" "$branding/$f"
+  done
+elif [[ -d $backup ]]; then
+  for f in "${files[@]}"; do
+    if [[ -f $backup/$f ]]; then
+      mv "$backup/$f" "$branding/$f"
+    elif [[ -f $backup/$f.none ]]; then
+      rm -f "$branding/$f" "$backup/$f.none"
+    fi
+  done
+  rmdir "$backup" 2>/dev/null
+fi

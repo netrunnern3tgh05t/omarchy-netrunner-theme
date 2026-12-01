@@ -1,0 +1,10 @@
+  UPLOADING DAEMON  ::  GHOST.D  (polymorphic, 2.3 MB)
+
+  [■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■] 100%
+
+  > hooking kernel of the net ................ done
+  > rewriting audit trail .................... done
+  > planting dead man's switch ............... done
+  > masking signature as maintenance cron .... done
+
+  DAEMON RESIDENT.  THE FORTRESS DREAMS OF YOU NOW.

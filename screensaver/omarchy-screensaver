@@ -1,0 +1,16 @@
+#!/bin/bash
+
+# Installed to ~/.local/share/omarchy-netrunner/bin by omarchy-netrunner-theme's
+# install.sh; ~/.config/hypr/netrunner.lua puts that directory ahead of Omarchy's
+# bin on Hyprland's PATH, so the screensaver terminal runs this instead of the
+# stock omarchy-screensaver. Plays the Netrunner scene loop while Netrunner is
+# the current theme; otherwise hands off to the stock screensaver untouched.
+
+theme=$(cat "$HOME/.local/state/omarchy/current/theme.name" 2>/dev/null)
+loop="$HOME/.config/omarchy/themes/netrunner/screensaver/netrunner-screensaver"
+
+if [[ $theme == netrunner && -f $loop ]]; then
+  exec bash "$loop" "$@"
+fi
+
+exec /usr/bin/omarchy-screensaver "$@"
