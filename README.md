@@ -9,31 +9,27 @@ a cyberpunk hacking screensaver loop.
 
 ## Install
 
-```bash
-omarchy theme install https://github.com/netrunnern3tgh05t/omarchy-netrunner-theme
-```
-
-That gives you colours, wallpapers and icons, and themes the lock screen's password field. For the
-screensaver loop and the NETRUNNER branding in `about`, also run the installer
-from a clone:
+**Full step-by-step guide with checks, updating, uninstalling and
+troubleshooting: [INSTALL.md](INSTALL.md).** Quick version:
 
 ```bash
 git clone https://github.com/netrunnern3tgh05t/omarchy-netrunner-theme ~/Work/omarchy-netrunner-theme
-~/Work/omarchy-netrunner-theme/install.sh          # --uninstall to remove
+~/Work/omarchy-netrunner-theme/install.sh                        # theme + screensaver loop + branding
+~/Work/omarchy-netrunner-theme/extras/apply-boot-screens.sh      # optional: boot splash + login screen (sudo)
 ```
 
-Both extras follow the theme: switch to another theme and you get Omarchy's
-stock screensaver and your previous branding back.
+`install.sh` installs the theme (via `omarchy theme install`) and switches to it,
+then adds the screensaver loop and the NETRUNNER branding for `about`, fastfetch
+and the screensaver text. Those follow the theme: switch to another theme and you
+get Omarchy's stock screensaver and your previous branding back. The boot splash
+and login screen are system-wide; `apply-boot-screens.sh --reset` restores
+Omarchy's.
 
-### Boot splash + login screen (optional, needs sudo)
+Theme only (colours, wallpapers, icons, lock-field colours, no extras):
 
 ```bash
-extras/apply-boot-screens.sh --preview   # render a preview image, no changes
-extras/apply-boot-screens.sh             # apply to Plymouth + SDDM (sudo)
-extras/apply-boot-screens.sh --reset     # back to Omarchy's stock screens
+omarchy theme install https://github.com/netrunnern3tgh05t/omarchy-netrunner-theme
 ```
-
-These are system-wide and stay Netrunner regardless of the desktop theme.
 
 ## What's inside
 
@@ -47,6 +43,7 @@ These are system-wide and stay Netrunner regardless of the desktop theme.
 | `screensaver/` | Scene loop (`netrunner-screensaver`), the `omarchy-screensaver` shim and the Hyprland PATH module |
 | `hooks/theme-set.d/` | Swaps branding on theme change |
 | `extras/` | Plymouth/SDDM script |
+| `INSTALL.md` | Full install guide |
 | `tools/` | Generators for the wordmark and the NETRUNNER wallpapers |
 
 ### Palette
