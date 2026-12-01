@@ -1,0 +1,13 @@
+  TARGET   : KESTREL-VOSS DYNAMICS // DATAFORTRESS 9
+  ICE      : BLACK  //  LAYER 3 OF 5  //  SENTINEL v12
+  VECTOR   : ghost-auth replay  +  heap whisper
+
+  0x0000  4E 45 54 52 55 4E 4E 45  52 2F 2F 47 48 4F 53 54   NETRUNNER//GHOST
+  0x0010  00 FF 13 37 DE AD BE EF  C0 DE 0B 5E 55 ED 00 01   ...7......^U...
+  0x0020  49 43 45 2D 4C 33 3A 20  42 52 45 41 43 48 21 00   ICE-L3: BREACH!.
+  0x0030  6E 33 74 67 68 30 35 74  20 77 61 73 20 68 65 72   n3tgh05t was her
+  0x0040  65 2E 00 00 00 00 00 00  00 00 00 00 00 00 00 00   e...............
+
+  [*] sentinel heartbeat spoofed .......... 0.42s
+  [*] layer 3 key schedule recovered ...... 1.07s
+  [!] ICE BREACHED.  DAEMON SLOT OPEN.

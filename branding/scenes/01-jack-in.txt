@@ -1,0 +1,16 @@
+  NETRUNNER BBS  //  NODE 07  //  SECTOR 9 RELAY
+  ─────────────────────────────────────────────────────────────
+
+  ATDT 0-555-0177-NETGHOST
+  CONNECT 57600 / ARQ / V.42BIS / NEURAL-SYNC
+
+  > carrier handshake .......................... [  OK  ]
+  > wetware link calibration ................... [  OK  ]
+  > deck  HEX-7 // OVERCLOCKED // COLD-CHAINED . [ LIVE ]
+  > proxy chain  7 hops  (lagos > oslo > orbit)  [  OK  ]
+
+  LOGIN   : n3tgh05t
+  PASSKEY : ████████████████
+
+  WELCOME BACK, n3tgh05t.  NO ONE SAW YOU COME IN.
+  JACKING IN ...

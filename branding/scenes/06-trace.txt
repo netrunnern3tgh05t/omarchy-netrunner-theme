@@ -1,0 +1,11 @@
+  !! TRACE DETECTED !!
+
+  COUNTER-INTRUSION PROGRAM LOCKED ON  //  ORIGIN: KESTREL-VOSS SOC
+
+  trace hop 1 .......... burned
+  trace hop 2 .......... burned
+  trace hop 3 .......... burned
+  trace hop 4 .......... ghosted
+
+  TRACE LOST.  n3tgh05t WAS NEVER HERE.
+  JACKING OUT ...

@@ -1,0 +1,36 @@
+mode = "dark"
+
+# Netrunner — cool graphite base, orange primary (wallpaper edge glow),
+# teal secondary (wallpaper shadow side), red reserved for errors.
+accent = "#ff8c1a"
+selection = "#2c3236"
+muted = "#3a4146"
+
+background = "#1a1d20"
+dark_background = "#15181a"
+darker_background = "#111315"
+lighter_background = "#22262a"
+
+foreground = "#dfe4e6"
+dark_foreground = "#8a959b"
+light_foreground = "#c3ccd0"
+bright_foreground = "#f2f5f6"
+
+hyprland_active_border = "rgba(ff8c1aee) rgba(4cb88fee) 45deg"
+hyprland_inactive_border = "rgba(3a4146aa)"
+
+red = "#f0524a"
+yellow = "#ffb454"
+orange = "#ff8c1a"
+green = "#4cb88f"
+cyan = "#5cc4b8"
+blue = "#6fa3bd"
+magenta = "#e0787f"
+brown = "#b0703a"
+
+bright_red = "#ff7a72"
+bright_yellow = "#ffcb85"
+bright_green = "#7fd4b0"
+bright_cyan = "#8fdcd2"
+bright_blue = "#9cc2d6"
+bright_magenta = "#f0a0a6"

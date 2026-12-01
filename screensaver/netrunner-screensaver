@@ -1,0 +1,135 @@
+#!/bin/bash
+
+# Netrunner screensaver: the stock Omarchy screensaver tech (ttfx in a fullscreen
+# terminal), but playing a scripted loop of hacking scenes instead of one logo
+# with random effects. The NETRUNNER wordmark plays every other scene.
+#
+# Runs in place of omarchy-screensaver (see the shim installed by install.sh).
+# Input/focus/exit handling mirrors /usr/share/omarchy/bin/omarchy-screensaver.
+
+THEME_DIR="${NETRUNNER_THEME_DIR:-$HOME/.config/omarchy/themes/netrunner}"
+SCENES="$THEME_DIR/branding/scenes"
+LOGO="$THEME_DIR/branding/netrunner.txt"
+HOLD=${NETRUNNER_SCENE_HOLD:-3}
+
+# palette (colors.toml)
+O=ff8c1a T=4cb88f R=f0524a F=dfe4e6 D=8a959b BG=1a1d20
+
+screensaver_in_focus() {
+  hyprctl activewindow -j | jq -e '.class == "org.omarchy.screensaver"' >/dev/null 2>&1
+}
+
+# The shell bar only fades out under fullscreen windows on the monitor's active
+# workspace, not on the special workspace the screensaver lives in, so it would
+# sit on top of the animation. Hide it while running; the marker makes sure we
+# only bring back a bar we hid ourselves (one marker shared by all monitors).
+BAR_MARKER="${XDG_RUNTIME_DIR:-/tmp}/netrunner-screensaver-hid-bar"
+
+hide_bar() {
+  if ! omarchy-toggle-enabled bar-off 2>/dev/null; then
+    : >"$BAR_MARKER"
+    omarchy-toggle-bar on >/dev/null 2>&1
+  fi
+}
+
+restore_bar() {
+  if [[ -f $BAR_MARKER ]]; then
+    omarchy-toggle-bar off >/dev/null 2>&1
+    rm -f "$BAR_MARKER"
+  fi
+}
+
+exit_screensaver() {
+  # Closing the terminal sends SIGHUP on top of SIGTERM; don't let a second
+  # signal re-enter and exit before the bar is back.
+  trap '' SIGINT SIGTERM SIGHUP SIGQUIT
+  restore_bar
+  hyprctl eval 'hl.config({ cursor = { invisible = false } })' &>/dev/null || hyprctl keyword cursor:invisible false &>/dev/null || true
+  pkill -x ttfx 2>/dev/null
+  pkill -f '[o]rg.omarchy.screensaver' 2>/dev/null
+  exit 0
+}
+
+trap exit_screensaver SIGINT SIGTERM SIGHUP SIGQUIT
+
+printf '\033]11;#%s\007' "$BG" # graphite background, like the theme
+stty -echo 2>/dev/null
+hyprctl eval 'hl.config({ cursor = { invisible = true } })' &>/dev/null || hyprctl keyword cursor:invisible true &>/dev/null
+
+tty=$(tty 2>/dev/null)
+hide_bar
+
+wait_for_terminal_resize() {
+  local deadline=$((SECONDS + 2))
+  while ((SECONDS < deadline)) && [[ $(stty size 2>/dev/null) == "24 80" ]]; do
+    sleep 0.02
+  done
+}
+
+# Exit on any key, or when the screensaver window loses focus.
+watch_input() {
+  if read -rsn1 -t "$1" || ! screensaver_in_focus; then
+    exit_screensaver
+  fi
+}
+
+# play <file> <effect> [effect options...]
+play() {
+  local file=$1
+  shift
+  printf '\033[2J\033[H'
+  ttfx -i "$file" --frame-rate 120 --canvas-width 0 --canvas-height 0 \
+    --anchor-canvas c --anchor-text c --no-eol --no-restore-cursor \
+    --terminal-background-color "$BG" "$@" &
+  while pgrep -t "${tty#/dev/}" -x ttfx >/dev/null; do
+    watch_input 0.5
+  done
+  local held=0
+  while ((held < HOLD * 2)); do
+    watch_input 0.5
+    ((held++))
+  done
+}
+
+play_scene() {
+  case $(basename "$1") in
+  01-*) play "$1" print --print-speed 3 --print-head-return-speed 3 --final-gradient-stops $T $F --final-gradient-direction vertical ;;
+  02-*) play "$1" decrypt --typing-speed 3 --ciphertext-colors 1f5a46 2f8f6e $T --final-gradient-stops $T $O --final-gradient-direction horizontal ;;
+  03-*) play "$1" binarypath --binary-colors 2f8f6e $T $O --final-gradient-stops $O $T --final-gradient-direction horizontal ;;
+  04-*) play "$1" matrix --rain-color-gradient 1f5a46 $T $O --highlight-color $F --rain-time 8 --final-gradient-stops $O $R --final-gradient-direction vertical ;;
+  05-*) play "$1" waves --wave-gradient-stops $T $O $R --final-gradient-stops $O $T --final-gradient-direction horizontal ;;
+  06-*) play "$1" vhstape --glitch-line-colors $F $R $O --glitch-wave-colors $R $O --noise-colors 3a4146 $D $F --final-gradient-stops $R $O --final-gradient-direction vertical ;;
+  *) play "$1" print --final-gradient-stops $T $F ;;
+  esac
+}
+
+play_logo() {
+  case $((RANDOM % 5)) in
+  0) play "$LOGO" synthgrid --grid-gradient-stops 3a4146 $T --text-gradient-stops $O $R ;;
+  1) play "$LOGO" vhstape --glitch-line-colors $F $R $O --glitch-wave-colors $R $T --noise-colors 3a4146 $D $F --final-gradient-stops $O $T --final-gradient-direction horizontal ;;
+  2) play "$LOGO" laseretch --laser-gradient-stops $F $O --spark-gradient-stops $O $R --cool-gradient-stops $R $O --final-gradient-stops $O $T --final-gradient-direction horizontal ;;
+  3) play "$LOGO" beams --beam-gradient-stops $F $O $T --final-gradient-stops $O $T --final-gradient-direction horizontal ;;
+  4) play "$LOGO" decrypt --ciphertext-colors 1f5a46 2f8f6e $T --final-gradient-stops $O $T --final-gradient-direction horizontal ;;
+  esac
+}
+
+wait_for_terminal_resize
+
+if [[ ! -d $SCENES || ! -f $LOGO ]]; then
+  restore_bar
+  exec /usr/bin/omarchy-screensaver
+fi
+
+mapfile -t scenes < <(find "$SCENES" -maxdepth 1 -name '*.txt' | sort)
+last=
+
+while true; do
+  play_logo
+  # random scene, never the same one twice in a row
+  next=${scenes[RANDOM % ${#scenes[@]}]}
+  while [[ $next == "$last" && ${#scenes[@]} -gt 1 ]]; do
+    next=${scenes[RANDOM % ${#scenes[@]}]}
+  done
+  last=$next
+  play_scene "$next"
+done
