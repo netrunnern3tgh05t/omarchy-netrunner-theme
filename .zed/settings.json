@@ -1,0 +1,20 @@
+{
+  "tab_size": 2,
+  "languages": {
+    "Shell Script": {
+      "format_on_save": "off",
+      "formatter": {
+        "external": {
+          "command": "shfmt",
+          "arguments": [
+            "-i",
+            "2",
+            "-ci",
+            "--filename",
+            "{buffer_path}"
+          ]
+        }
+      }
+    }
+  }
+}
