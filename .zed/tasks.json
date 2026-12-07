@@ -1,0 +1,32 @@
+[
+  {
+    "label": "shellcheck: all scripts",
+    "command": "git ls-files -z '*.sh' | xargs -0 shellcheck -x -f gcc",
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "reveal": "always",
+    "hide": "never",
+    "tags": [
+      "lint"
+    ]
+  },
+  {
+    "label": "shellcheck: current file",
+    "command": "shellcheck -x \"$ZED_FILE\"",
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "reveal": "always",
+    "hide": "never",
+    "tags": [
+      "lint"
+    ]
+  },
+  {
+    "label": "theme: apply locally",
+    "command": "omarchy theme set netrunner",
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "reveal": "always",
+    "hide": "never",
+    "tags": [
+      "run"
+    ]
+  }
+]
