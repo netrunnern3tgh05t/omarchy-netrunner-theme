@@ -19,6 +19,10 @@ bright_foreground = "#f2f5f6"
 hyprland_active_border = "rgba(ff8c1aee) rgba(4cb88fee) 45deg"
 hyprland_inactive_border = "rgba(3a4146aa)"
 
+# Boot splash, login screen, shutdown icon (Omarchy 4.6+): teal password field
+# and bullets, as the pre-4.6 extras/apply-boot-screens.sh drew them.
+splash_accent = "#4cb88f"
+
 red = "#f0524a"
 yellow = "#ffb454"
 orange = "#ff8c1a"
