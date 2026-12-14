@@ -7,5 +7,5 @@
   trace hop 3 .......... burned
   trace hop 4 .......... ghosted
 
-  TRACE LOST.  n3tgh05t WAS NEVER HERE.
+  TRACE LOST.  {user} WAS NEVER HERE.
   JACKING OUT ...

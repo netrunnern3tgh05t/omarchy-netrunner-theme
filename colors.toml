@@ -1,7 +1,7 @@
 mode = "dark"
 
-# Netrunner — cool graphite base, orange primary (wallpaper edge glow),
-# teal secondary (wallpaper shadow side), red reserved for errors.
+# Netrunner — cool graphite base; red and green carry the look (ASCII art,
+# window borders, boot screens); orange is the accent (focus, selection).
 accent = "#ff8c1a"
 selection = "#2c3236"
 muted = "#3a4146"
@@ -16,17 +16,17 @@ dark_foreground = "#8a959b"
 light_foreground = "#c3ccd0"
 bright_foreground = "#f2f5f6"
 
-hyprland_active_border = "rgba(ff8c1aee) rgba(4cb88fee) 45deg"
+hyprland_active_border = "rgba(f0524aee) rgba(4cc26aee) 45deg"
 hyprland_inactive_border = "rgba(3a4146aa)"
 
-# Boot splash, login screen, shutdown icon (Omarchy 4.6+): teal password field
-# and bullets, as the pre-4.6 extras/apply-boot-screens.sh drew them.
-splash_accent = "#4cb88f"
+# Omarchy 4.6+ stock boot splash / shutdown icon colours (used when the
+# Netrunner Plymouth theme from extras/ is not installed): green accents.
+splash_accent = "#4cc26a"
 
 red = "#f0524a"
 yellow = "#ffb454"
 orange = "#ff8c1a"
-green = "#4cb88f"
+green = "#4cc26a"
 cyan = "#5cc4b8"
 blue = "#6fa3bd"
 magenta = "#e0787f"
@@ -34,7 +34,7 @@ brown = "#b0703a"
 
 bright_red = "#ff7a72"
 bright_yellow = "#ffcb85"
-bright_green = "#7fd4b0"
+bright_green = "#82dd97"
 bright_cyan = "#8fdcd2"
 bright_blue = "#9cc2d6"
 bright_magenta = "#f0a0a6"

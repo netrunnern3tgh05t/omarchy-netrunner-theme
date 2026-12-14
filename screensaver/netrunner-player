@@ -1,0 +1,2310 @@
+#!/usr/bin/python3
+"""Netrunner screensaver player: animated block-art cyberpunk scenes in a terminal.
+
+Runs inside the full-screen kitty windows opened by our omarchy-launch-screensaver.
+Needs python-numpy. Any key or mouse movement exits (and closes the player on every
+other monitor too).
+
+  netrunner-player [--scene NAME] [--seconds N] [--list]
+  netrunner-player --dump OUT.npz --scene NAME --size 170x52 --at 2,8   (headless frames)
+
+Rendering: every cell is either a glyph (quarter blocks, data glyphs, HUD text) or two
+half-block pixels in full colour. A blurred copy of the bright cells is added to the
+cell backgrounds, which gives the same bloom as the wallpapers.
+"""
+import fcntl
+import math
+import os
+import random
+import select
+import signal
+import struct
+import subprocess
+import sys
+import termios
+import getpass
+import tempfile
+import time
+import tty
+
+import numpy as np
+
+THEME_DIR = os.environ.get("NETRUNNER_THEME_DIR",
+                           os.path.expanduser("~/.config/omarchy/themes/netrunner"))
+WINDOW_CLASS = "org.netrunner." + "screensaver"   # kept split: pkill -f must not match us
+FPS = 30
+HANDLE = "netrunner"                     # the theme is for everyone: no personal handle
+# after the @ goes whoever is logged in, so every user sees their own login
+HOST = (os.environ.get("USER") or getpass.getuser() or "node").lower()
+DUMP = False
+
+
+# ------------------------------------------------------------------ palette
+def hexc(h):
+    return np.array([int(h[i:i + 2], 16) for i in (0, 2, 4)], float)
+
+
+BG = hexc("1a1d20")
+RED, GREEN, ORANGE = hexc("f0524a"), hexc("4cc26a"), hexc("ff8c1a")
+BRED, BGREEN, BORANGE = hexc("ff7a72"), hexc("82dd97"), hexc("ffb454")
+FG, DIM, MUTED = hexc("dfe4e6"), hexc("8a959b"), hexc("3a4146")
+WHITE = hexc("f2f5f6")
+
+
+def shade(c, k):
+    return BG + (c - BG) * max(0.0, min(1.0, k))
+
+
+def mix(a, b, k):
+    return a + (b - a) * k
+
+
+KATA = "ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜﾝ"
+HEX = "0123456789ABCDEF"
+DATA = np.array(list(KATA * 2 + HEX))
+QG = np.array(list(" ▗▖▄▝▐▞▟▘▚▌▙▀▜▛█"))          # bits: TL=8 TR=4 BL=2 BR=1
+QCOV = np.array([bin(i).count("1") / 4 for i in range(16)])
+EIGHTHS = " ▏▎▍▌▋▊▉"
+SPARK = "▁▂▃▄▅▆▇█"
+
+WORDMARK = """
+.................................................................................................
+..#####......#######....#######....#######....#...#......#####......#####......#######....#######
+.#######....########...########...########...##...##....#######....#######....########...########
+###...###..###...........###.....###...###..###...###..###...###..###...###..###........###...###
+###...###..###...........###.....###...###..###...###..###...###..###...###..###........###...###
+###...###..###...........###.....###...###..###...###..###...###..###...###..###........###...###
+###...###..###...........###.....###...###..###...###..###...###..###...###..###........###...###
+###...###..###...#.......###.....###...###..###...###..###...###..###...###..###...#....###...###
+###...###..#######.......###.....########...###...###..###...###..###...###..#######....########.
+###...###..#######.......###.....#######....###...###..###...###..###...###..#######....#######..
+###...###..###...#.......###.....###........###...###..###...###..###...###..###...#....###......
+###...###..###...........###.....#########..###...###..###...###..###...###..###........#########
+###...###..###...........###.....#########..###...###..###...###..###...###..###........#########
+###...###..###...........###.....###...###..###...###..###...###..###...###..###........###...###
+###...###...########.....###.....###...###..###...###..###...###..###...###...########..###...###
+.##...##.....#######.....###.....###...###...#######....##...##....##...##.....#######..###...###
+..#...#..................##......###...###....#####......#...#......#...#...............###...###
+.................................###...##...............................................###...##.
+.................................###...#................................................###...#..
+"""
+
+FONT_SRC = {
+    "A": ".###. #...# #...# ##### #...# #...# #...#", "B": "####. #...# #...# ####. #...# #...# ####.",
+    "C": ".#### #.... #.... #.... #.... #.... .####", "D": "####. #...# #...# #...# #...# #...# ####.",
+    "E": "##### #.... #.... ####. #.... #.... #####", "F": "##### #.... #.... ####. #.... #.... #....",
+    "G": ".#### #.... #.... #.### #...# #...# .####", "H": "#...# #...# #...# ##### #...# #...# #...#",
+    "I": "##### ..#.. ..#.. ..#.. ..#.. ..#.. #####", "J": "..### ...#. ...#. ...#. ...#. #..#. .##..",
+    "K": "#...# #..#. #.#.. ##... #.#.. #..#. #...#", "L": "#.... #.... #.... #.... #.... #.... #####",
+    "M": "#...# ##.## #.#.# #.#.# #...# #...# #...#", "N": "#...# ##..# #.#.# #..## #...# #...# #...#",
+    "O": ".###. #...# #...# #...# #...# #...# .###.", "P": "####. #...# #...# ####. #.... #.... #....",
+    "Q": ".###. #...# #...# #...# #.#.# #..#. .##.#", "R": "####. #...# #...# ####. #.#.. #..#. #...#",
+    "S": ".#### #.... #.... .###. ....# ....# ####.", "T": "##### ..#.. ..#.. ..#.. ..#.. ..#.. ..#..",
+    "U": "#...# #...# #...# #...# #...# #...# .###.", "V": "#...# #...# #...# #...# #...# .#.#. ..#..",
+    "W": "#...# #...# #...# #.#.# #.#.# ##.## #...#", "X": "#...# #...# .#.#. ..#.. .#.#. #...# #...#",
+    "Y": "#...# #...# .#.#. ..#.. ..#.. ..#.. ..#..", "Z": "##### ....# ...#. ..#.. .#... #.... #####",
+    "0": ".###. #...# #..## #.#.# ##..# #...# .###.", "1": "..#.. .##.. ..#.. ..#.. ..#.. ..#.. .###.",
+    "2": ".###. #...# ....# ...#. ..#.. .#... #####", "3": "####. ....# ....# .###. ....# ....# ####.",
+    "4": "...#. ..##. .#.#. #..#. ##### ...#. ...#.", "5": "##### #.... ####. ....# ....# #...# .###.",
+    "6": ".###. #.... #.... ####. #...# #...# .###.", "7": "##### ....# ...#. ..#.. .#... .#... .#...",
+    "8": ".###. #...# #...# .###. #...# #...# .###.", "9": ".###. #...# #...# .#### ....# ....# .###.",
+    "%": "##..# ##..# ...#. ..#.. .#... #..## #..##", "/": "....# ....# ...#. ..#.. .#... #.... #....",
+    ".": "..... ..... ..... ..... ..... .##.. .##..", "-": "..... ..... ..... ##### ..... ..... .....",
+    ":": "..... .##.. .##.. ..... .##.. .##.. .....", ">": ".#... ..#.. ...#. ....# ...#. ..#.. .#...",
+    "<": "...#. ..#.. .#... #.... .#... ..#.. ...#.", "!": "..#.. ..#.. ..#.. ..#.. ..#.. ..... ..#..",
+    "_": "..... ..... ..... ..... ..... ..... #####", " ": "..... ..... ..... ..... ..... ..... .....",
+}
+FONT = {k: np.array([[c == "#" for c in row] for row in v.split()]) for k, v in FONT_SRC.items()}
+
+
+# ------------------------------------------------------------------ quarter-pixel shapes
+class Q:
+    """Boolean canvas in quarter-cell pixels (2x2 per terminal cell).
+
+    x is in quarter columns, y in quarter rows; one quarter row is `asp` quarter
+    columns tall on screen, so round things use ry = r / asp."""
+
+    def __init__(self, rows, cols, asp):
+        self.h, self.w, self.asp = rows * 2, cols * 2, asp
+        self.m = np.zeros((self.h, self.w), bool)
+        yy, xx = np.mgrid[0:self.h, 0:self.w]
+        self.y, self.x = yy + 0.5, xx + 0.5
+
+    def rect(self, x0, y0, x1, y1, v=True):
+        self.m[max(0, int(round(y0))):max(0, int(round(y1))), max(0, int(round(x0))):max(0, int(round(x1)))] = v
+
+    def ellipse(self, cx, cy, rx, ry, v=True):
+        self.m[((self.x - cx) / rx) ** 2 + ((self.y - cy) / ry) ** 2 <= 1] = v
+
+    def circle(self, cx, cy, r, v=True):
+        self.ellipse(cx, cy, r, r / self.asp, v)
+
+    def dist(self, cx, cy):
+        return np.hypot(self.x - cx, (self.y - cy) * self.asp)
+
+    def ring(self, cx, cy, r, wd, v=True):
+        self.m[np.abs(self.dist(cx, cy) - r) <= wd / 2] = v
+
+    def seg(self, x0, y0, x1, y1, wd, v=True):
+        a = self.asp
+        X, Y = self.x, self.y * a
+        dx, dy = x1 - x0, (y1 - y0) * a
+        L = dx * dx + dy * dy or 1e-9
+        tt = np.clip(((X - x0) * dx + (Y - y0 * a) * dy) / L, 0, 1)
+        self.m[np.hypot(X - x0 - tt * dx, Y - y0 * a - tt * dy) <= wd / 2] = v
+
+    def poly(self, pts, v=True):
+        inside = np.zeros(self.m.shape, bool)
+        X, Y = self.x, self.y
+        for i in range(len(pts)):
+            (xa, ya), (xb, yb) = pts[i], pts[(i + 1) % len(pts)]
+            if ya == yb:
+                continue
+            inside ^= ((ya > Y) != (yb > Y)) & (X < (xb - xa) * (Y - ya) / (yb - ya) + xa)
+        self.m[inside] = v
+
+    def wedge(self, cx, cy, r, a0, a1, v=True):
+        ang = np.arctan2(-(self.y - cy) * self.asp, self.x - cx) % (2 * math.pi)
+        a0, a1 = a0 % (2 * math.pi), a1 % (2 * math.pi)
+        sel = (ang >= a0) & (ang <= a1) if a0 <= a1 else (ang >= a0) | (ang <= a1)
+        self.m[sel & (self.dist(cx, cy) <= r)] = v
+
+    def text(self, s, x0, y0, k=1, v=True):
+        kx, ky = max(1, round(self.asp * k)), k
+        for i, ch in enumerate(s.upper()):
+            g = FONT.get(ch, FONT[" "])
+            big = np.repeat(np.repeat(g, ky, 0), kx, 1)
+            xs, ys = int(x0) + i * 6 * kx, int(y0)
+            h, w = big.shape
+            ya, yb, xa, xb = max(0, ys), min(self.h, ys + h), max(0, xs), min(self.w, xs + w)
+            if ya < yb and xa < xb:
+                sub = big[ya - ys:yb - ys, xa - xs:xb - xs]
+                if v:
+                    self.m[ya:yb, xa:xb] |= sub
+                else:
+                    self.m[ya:yb, xa:xb] &= ~sub
+
+
+def text_cells(s, k, asp):
+    """Size in cells (rows, cols) of `s` drawn with Q.text at scale k."""
+    kx = max(1, round(asp * k))
+    return (7 * k + 1) // 2, (len(s) * 6 * kx - kx + 1) // 2
+
+
+def text_q(s, k, asp):
+    h, w = text_cells(s, k, asp)
+    q = Q(h, w, asp)
+    q.text(s, 0, 0, k)
+    return q.m
+
+
+def fit_text(s, max_cols, max_rows, asp, kmax=6):
+    k = 1
+    while k < kmax:
+        h, w = text_cells(s, k + 1, asp)
+        if w > max_cols or h > max_rows:
+            break
+        k += 1
+    return k
+
+
+def pad_even(m):
+    if m.shape[0] % 2:
+        m = np.vstack([m, np.zeros((1, m.shape[1]), bool)])
+    if m.shape[1] % 2:
+        m = np.hstack([m, np.zeros((m.shape[0], 1), bool)])
+    return m
+
+
+def cellbits(m):
+    m = pad_even(m)
+    return (m[0::2, 0::2] * 8 + m[0::2, 1::2] * 4 + m[1::2, 0::2] * 2 + m[1::2, 1::2]).astype(int)
+
+
+def top_edge(m):
+    """Cells whose quarter pixel row just above is empty (for the lit top edge)."""
+    m = pad_even(m)
+    h, w = m.shape[0] // 2, m.shape[1] // 2
+    above = np.zeros((h, w), bool)
+    above[1:] = m[1:-1:2, 0::2] | m[1:-1:2, 1::2]
+    return ~above
+
+
+def wordmark_q(width_cols, asp):
+    g = np.array([[c == "#" for c in row] for row in WORDMARK.split()])
+    gh, gw = g.shape
+    w2 = width_cols * 2
+    sx = w2 / gw
+    sy = sx / asp
+    h2 = int(gh * sy) + 2
+    ys, xs = np.arange(h2) / sy, np.arange(w2) / sx
+    m = g[np.minimum(ys.astype(int), gh - 1)][:, np.minimum(xs.astype(int), gw - 1)]
+    m[ys >= gh] = False
+    return m
+
+
+# ------------------------------------------------------------------ screen
+def _box(a, r, axis):
+    a = np.moveaxis(a, axis, 0)
+    n = a.shape[0]
+    z = np.zeros((r + 1,) + a.shape[1:])
+    c = np.cumsum(np.concatenate([z, a, z[:r]]), axis=0)
+    return np.moveaxis((c[2 * r + 1:2 * r + 1 + n] - c[:n]) / (2 * r + 1), 0, axis)
+
+
+def blur(a):
+    for _ in range(2):
+        a = _box(_box(a, 4, 1), 1, 0)
+    return a
+
+
+class Screen:
+    def __init__(self, cols, rows, asp):
+        self.C, self.R, self.asp = cols, rows, asp
+        self.ch = np.full((rows, cols), " ", "<U1")
+        self.fg = np.zeros((rows, cols, 3))
+        self.cov = np.zeros((rows, cols))
+        self.pix = np.zeros((rows * 2, cols, 3))
+        self.bgo = np.zeros((rows, cols, 3))
+        self.bgm = np.zeros((rows, cols), bool)
+        self.glow = 0.4
+        self.prev = None
+        self.sgr = {}
+
+    # ---- drawing
+    def clear(self):
+        self.ch[:] = " "
+        self.cov[:] = 0
+        self.pix[:] = BG
+        self.bgm[:] = False
+
+    def put(self, r, c, ch, col, cov=0.35):
+        if 0 <= r < self.R and 0 <= c < self.C:
+            self.ch[r, c] = ch
+            self.fg[r, c] = col
+            self.cov[r, c] = cov if ch != " " else 0
+
+    def text(self, r, c, s, col, bg=None, cov=0.3):
+        if not 0 <= r < self.R:
+            return
+        for i, ch in enumerate(s):
+            cc = c + i
+            if 0 <= cc < self.C:
+                if ch != "\0":
+                    self.ch[r, cc] = ch
+                    self.fg[r, cc] = col
+                    self.cov[r, cc] = cov if ch != " " else 0
+                if bg is not None:
+                    self.bgo[r, cc] = bg
+                    self.bgm[r, cc] = True
+
+    def center(self, r, s, col, bg=None, cov=0.3):
+        self.text(r, (self.C - len(s)) // 2, s, col, bg, cov)
+
+    def tag(self, r, c, label, col):
+        """Sticker label: dark text on a solid colour bar."""
+        self.text(r, c, f" {label} ", BG, bg=col, cov=0)
+
+    def blank(self, r0, c0, r1, c1):
+        r0, c0, r1, c1 = max(0, r0), max(0, c0), min(self.R, r1 + 1), min(self.C, c1 + 1)
+        if r0 >= r1 or c0 >= c1:
+            return
+        self.ch[r0:r1, c0:c1] = " "
+        self.cov[r0:r1, c0:c1] = 0
+        self.pix[r0 * 2:r1 * 2, c0:c1] = BG
+        self.bgm[r0:r1, c0:c1] = False
+
+    def box(self, r0, c0, r1, c1, col, title=None, tcol=None, fill=True):
+        if fill:
+            self.blank(r0, c0, r1, c1)
+        for c in range(c0 + 1, c1):
+            self.put(r0, c, "─", col, 0.15)
+            self.put(r1, c, "─", col, 0.15)
+        for r in range(r0 + 1, r1):
+            self.put(r, c0, "│", col, 0.15)
+            self.put(r, c1, "│", col, 0.15)
+        for r, c, ch in ((r0, c0, "┌"), (r0, c1, "┐"), (r1, c0, "└"), (r1, c1, "┘")):
+            self.put(r, c, ch, col, 0.15)
+        if title:
+            self.tag(r0, c0 + 2, title, col if tcol is None else tcol)
+
+    def bar(self, r, c, w, p, col, track=MUTED):
+        n = max(0.0, min(1.0, p)) * w
+        full = int(n)
+        part = int((n - full) * 8)
+        for i in range(w):
+            if i < full:
+                self.put(r, c + i, "█", col, 0.6)
+            elif i == full and part:
+                self.put(r, c + i, EIGHTHS[part], col, 0.4)
+            else:
+                self.put(r, c + i, "─", track, 0.05)
+
+    def cells(self, r0, c0, sel, chars, col, cov=0.35):
+        """Write a block of cells: sel (h,w) bool, chars (h,w) str array or one str, col (3,) or (h,w,3)."""
+        h, w = sel.shape
+        ra, rb, ca, cb = max(0, r0), min(self.R, r0 + h), max(0, c0), min(self.C, c0 + w)
+        if ra >= rb or ca >= cb:
+            return
+        ys, xs = slice(ra - r0, rb - r0), slice(ca - c0, cb - c0)
+        s = sel[ys, xs]
+        reg = (slice(ra, rb), slice(ca, cb))
+        ch = chars[ys, xs] if isinstance(chars, np.ndarray) else np.full(s.shape, chars)
+        self.ch[reg][s] = ch[s]
+        col = np.asarray(col, float)
+        self.fg[reg][s] = col[ys, xs][s] if col.ndim == 3 else col
+        cv = np.asarray(cov, float)
+        self.cov[reg][s] = cv[ys, xs][s] if cv.ndim == 2 else cv
+
+    def blit(self, m, r0, c0, col, data=0.0, dcol=None, rng=None, cov=None):
+        """Quarter-pixel mask -> quarter-block glyphs; some full cells become data glyphs."""
+        bits = cellbits(m)
+        sel = bits > 0
+        self.cells(r0, c0, sel, QG[bits], col, QCOV[bits] * 0.8 if cov is None else cov)
+        if data:
+            rng = rng or np.random.default_rng()
+            d = (bits == 15) & (rng.random(bits.shape) < data)
+            self.cells(r0, c0, d, DATA[rng.integers(0, len(DATA), bits.shape)],
+                       BRED if dcol is None else dcol, 0.4)
+        return bits
+
+    def ticks(self, col):
+        R, C = self.R - 1, self.C - 1
+        for r, c, a, b, v in ((0, 1, "┏", 1, 1), (0, C - 1, "┓", -1, 1), (R, 1, "┗", 1, -1), (R, C - 1, "┛", -1, -1)):
+            self.put(r, c, a, col, 0.2)
+            for k in range(1, 6):
+                self.put(r, c + b * k, "━", col, 0.2)
+            for k in range(1, 3):
+                self.put(r + v * k, c, "┃", col, 0.2)
+
+    # ---- output
+    def compose(self):
+        src = self.fg * self.cov[..., None] + self.bgo * (self.bgm[..., None] * 0.45)
+        g = blur(src) * self.glow
+        pix = self.pix + np.repeat(g, 2, axis=0)
+        top, bot = pix[0::2], pix[1::2]
+        cellbg = np.where(self.bgm[..., None], self.bgo, (top + bot) / 2)
+        glyph = self.ch != " "
+
+        def pack(a):
+            a = (np.clip(a, 0, 255).astype(np.int64) >> 2) << 2
+            return (a[..., 0] << 16) | (a[..., 1] << 8) | a[..., 2]
+
+        tp, bp, cp, fp = pack(top), pack(bot), pack(cellbg), pack(self.fg)
+        split = ~glyph & ~self.bgm & (tp != bp)
+        och = np.where(glyph, self.ch, np.where(split, "▀", " "))
+        ofg = np.where(glyph, fp, np.where(split, tp, -1))
+        obg = np.where(glyph | self.bgm, cp, bp)
+        return och, ofg, obg
+
+    def flush(self, out):
+        och, ofg, obg = self.compose()
+        key = np.stack([och.view(np.uint32).reshape(och.shape).astype(np.int64), ofg, obg], -1)
+        if self.prev is None or self.prev.shape != key.shape:
+            changed = np.ones(och.shape, bool)
+        else:
+            changed = (key != self.prev).any(-1)
+        self.prev = key
+        idx = np.flatnonzero(changed)
+        if not len(idx):
+            return
+        C = self.C
+        chs = och.ravel()[idx].tolist()
+        fgs = ofg.ravel()[idx].tolist()
+        bgs = obg.ravel()[idx].tolist()
+        parts = []
+        cf = cb = None
+        last = -2
+        sgr = self.sgr
+        for i, k in enumerate(idx.tolist()):
+            if k != last + 1:
+                parts.append(f"\x1b[{k // C + 1};{k % C + 1}H")
+            last = k
+            f, b = fgs[i], bgs[i]
+            if f >= 0 and f != cf:
+                e = sgr.get(f)
+                if e is None:
+                    e = sgr[f] = f"\x1b[38;2;{f >> 16};{(f >> 8) & 255};{f & 255}m"
+                parts.append(e)
+                cf = f
+            if b != cb:
+                e = sgr.get(-b - 1)
+                if e is None:
+                    e = sgr[-b - 1] = f"\x1b[48;2;{b >> 16};{(b >> 8) & 255};{b & 255}m"
+                parts.append(e)
+                cb = b
+            parts.append(chs[i])
+        out.write("".join(parts))
+        out.flush()
+
+
+# ------------------------------------------------------------------ input / exit
+class Quit(Exception):
+    pass
+
+
+def input_pending(timeout=0.0):
+    r, _, _ = select.select([sys.stdin], [], [], timeout)
+    if r:
+        try:
+            data = os.read(sys.stdin.fileno(), 1024)
+        except OSError:
+            data = b""
+        # ignore focus in/out reports; anything else (keys, mouse) means "wake up"
+        data = data.replace(b"\x1b[I", b"").replace(b"\x1b[O", b"")
+        return bool(data)
+    return False
+
+
+# ------------------------------------------------------------------ scene base
+class Scene:
+    name = "scene"
+    title = "NETRUNNER"
+
+    def __init__(self, s, seed=None):
+        self.s = s
+        self.R, self.C, self.asp = s.R, s.C, s.asp
+        self.rng = random.Random(seed)
+        self.nr = np.random.default_rng(seed)
+        self.setup()
+
+    def setup(self):
+        pass
+
+    def frame(self, t, dt):
+        self.s.clear()
+        self.draw(t, dt)
+        self.hud(t)
+
+    def draw(self, t, dt):
+        raise NotImplementedError
+
+    def status(self, t):
+        return ""
+
+    def hud(self, t):
+        s = self.s
+        s.ticks(shade(GREEN, 0.7))
+        s.tag(1, 4, self.title, RED)
+        st = self.status(t)
+        if st:
+            s.text(1, s.C - len(st) - 4, st, GREEN)
+        clock = "03:07:42" if DUMP else time.strftime("%H:%M:%S")
+        s.text(s.R - 2, 4, f"{HANDLE}@{HOST}", shade(GREEN, 0.8))
+        s.text(s.R - 2, 4 + len(HANDLE) + len(HOST) + 3, f"// {clock}", DIM)
+
+    def data(self, n=None):
+        if n is None:
+            return DATA[self.rng.randrange(len(DATA))]
+        return DATA[self.nr.integers(0, len(DATA), n)]
+
+
+class RainField:
+    """Falling data columns, used as a backdrop or as the main event."""
+
+    def __init__(self, sc, density, base=GREEN, bright=0.5, red=0.06, step=1):
+        self.sc, self.base, self.bright = sc, base, bright
+        R = sc.R
+        self.cols = [c for c in range(0, sc.C, step) if sc.rng.random() < density]
+        n = len(self.cols)
+        self.y = sc.nr.uniform(-R, R, n)
+        self.v = sc.nr.uniform(7, 24, n)
+        self.L = sc.nr.integers(5, max(6, R // 2), n)
+        self.red = sc.nr.random(n) < red
+        self.glyphs = sc.data((R, sc.C))
+
+    def draw(self, dt, touch=None):
+        s, R = self.sc.s, self.sc.R
+        self.y += self.v * dt
+        flip = self.sc.nr.random(self.glyphs.shape) < 0.02
+        self.glyphs[flip] = self.sc.data(int(flip.sum()))
+        for i, c in enumerate(self.cols):
+            head, L = int(self.y[i]), int(self.L[i])
+            if head - L > R:
+                self.y[i] = self.sc.nr.uniform(-R * 0.5, 0)
+                self.v[i] = self.sc.nr.uniform(7, 24)
+                continue
+            base = RED if self.red[i] else self.base
+            for k in range(min(L, head + 1)):
+                r = head - k
+                if r >= R:
+                    continue
+                if k == 0:
+                    col, cov = BG + (mix(base, WHITE, 0.55) - BG) * self.bright, 0.7
+                else:
+                    col, cov = shade(base, self.bright * (1 - k / L) ** 1.2), 0.35
+                s.ch[r, c] = self.glyphs[r, c]
+                s.fg[r, c] = col
+                s.cov[r, c] = cov
+                if touch:
+                    touch(r, c, 1 - k / L)
+
+
+def halftone_floor(sc, t, r0, col=GREEN, speed=1.5):
+    """Perspective dot rows scrolling toward the viewer (bottom of the wallpapers)."""
+    s = sc.s
+    n = s.R - r0
+    for i in range(n):
+        r = r0 + i
+        d = (i + 1) / n
+        step = max(2, int(round(2 + (1 - d) * 3)))
+        off = int(t * speed * (1 + d * 4)) % step
+        g = "●" if d > 0.75 else "•" if d > 0.45 else "·"
+        c = shade(col, 0.18 + 0.5 * d)
+        for cc in range(off, s.C, step):
+            if s.ch[r, cc] == " ":
+                s.put(r, cc, g, c, 0.15 + 0.3 * d)
+
+
+# ------------------------------------------------------------------ scenes
+class Wordmark(Scene):
+    name = "wordmark"
+    title = "NODE 07 // SECTOR 9"
+
+    def setup(self):
+        R, C = self.R, self.C
+        width = min(int(C * 0.76), 160)
+        self.m = wordmark_q(width, self.asp)
+        self.bits = cellbits(self.m)
+        h, w = self.bits.shape
+        self.r0, self.c0 = int(R * 0.42) - h // 2, (C - w) // 2
+        self.sel = self.bits > 0
+        self.top = self.sel & top_edge(self.m)
+        self.lock = self.nr.uniform(0.3, 2.6, (h, w))
+        self.datak = (self.bits == 15) & (self.nr.random((h, w)) < 0.14)
+        self.dglyph = self.data((h, w))
+        self.rain = RainField(self, 0.18, bright=0.35, red=0.0, step=2)
+        self.next_glitch = 3.5
+
+    def status(self, t):
+        return "SIGNAL ▂▃▅▇ 98%"
+
+    def draw(self, t, dt):
+        s, R, C = self.s, self.R, self.C
+        self.rain.draw(dt)
+        halftone_floor(self, t, int(R * 0.78))
+        h, w = self.bits.shape
+        r0, c0 = self.r0, self.c0
+        s.blank(r0 - 1, c0 - 2, r0 + h, c0 + w + 2)
+        # scan band sweeping down the pixel layer
+        band = (t * 0.35 % 1.3) * 2 * R
+        yy = np.arange(2 * R)[:, None]
+        s.pix += np.clip(1 - np.abs(yy - band) / 6, 0, None)[..., None] * (RED - BG) * 0.07
+        locked = t >= self.lock
+        flip = self.nr.random((h, w)) < 0.04
+        self.dglyph[flip] = self.data(int(flip.sum()))
+        burst = t > self.next_glitch
+        if t > self.next_glitch + 0.35:
+            self.next_glitch = t + self.rng.uniform(2.0, 4.0)
+        if burst:   # chromatic split behind the letters
+            s.cells(r0, c0 - 2, self.sel & locked, QG[self.bits], shade(GREEN, 0.9), 0.5)
+            s.cells(r0, c0 + 2, self.sel & locked, QG[self.bits], shade(ORANGE, 0.8), 0.4)
+        dec = self.sel & ~locked
+        cols = np.where((self.nr.random((h, w)) < 0.5)[..., None], GREEN, RED)
+        s.cells(r0, c0, dec, self.data((h, w)), cols, 0.45)
+        body = self.sel & locked & ~self.datak
+        colr = np.where(self.top[..., None], BRED, RED)
+        s.cells(r0, c0, body, QG[self.bits], colr, QCOV[self.bits] * 0.9)
+        s.cells(r0, c0, self.sel & locked & self.datak, self.dglyph, BRED, 0.5)
+        if burst:
+            for r in self.rng.sample(range(r0, r0 + h), max(1, h // 4)):
+                k = self.rng.randint(-5, 5)
+                if 0 <= r < R:
+                    for a in (s.ch, s.fg, s.cov):
+                        a[r] = np.roll(a[r], k, axis=0)
+        # dictionary entry, typed out under the logo
+        if t > 2.6:
+            head, pron = "net·run·ner", "/NET-run-er/   noun"
+            defs = ["1. one who jacks into the net and moves through it by hand, past the ICE.",
+                    "2. a ghost in someone else's machine: there, and then never there."]
+            width = max(len(head) + 3 + len(pron), *(len(d) for d in defs))
+            c = (C - width) // 2
+            tr = r0 + h + 2
+            s.tag(tr, c, head, RED)
+            s.text(tr, c + len(head) + 3, pron, DIM)
+            left = int((t - 2.9) * 40)
+            for i, d in enumerate(defs):
+                n = max(0, min(len(d), left))
+                left -= len(d) + 12
+                if n:
+                    s.text(tr + 2 + i, c, d[:n], GREEN if i == 0 else shade(GREEN, 0.8), cov=0.25)
+                    if n < len(d) and int(t * 3) % 2:
+                        s.put(tr + 2 + i, c + n, "█", GREEN, 0.4)
+
+
+class Rain(Scene):
+    name = "rain"
+    title = "DEEP NET // CARRIER"
+    MESSAGES = ["WAKE UP", "JACK IN", "GHOST", "ICE DOWN", "NETRUNNER"]
+
+    def setup(self):
+        self.rain = RainField(self, 0.85, bright=0.85, red=0.05, step=1)
+        self.msg_t = 3.0
+        self.msg = None
+
+    def status(self, t):
+        return f"PKT {int(t * 1873) % 99999:05d}  LOSS 0.0%"
+
+    def draw(self, t, dt):
+        s = self.s
+        if self.msg is None and t > self.msg_t:
+            txt = self.rng.choice(self.MESSAGES)
+            k = fit_text(txt, self.C * 0.8, self.R * 0.5, self.asp)
+            bits = cellbits(text_q(txt, k, self.asp))
+            h, w = bits.shape
+            self.msg = (bits, (self.R - h) // 2, (self.C - w) // 2, t)
+        touch = None
+        if self.msg:
+            bits, r0, c0, t0 = self.msg
+            heat = np.zeros(bits.shape)
+            age = t - t0
+            h, w = bits.shape
+
+            def touch(r, c, k):
+                rr, cc = r - r0, c - c0
+                if 0 <= rr < h and 0 <= cc < w and k > heat[rr, cc]:
+                    heat[rr, cc] = k
+        self.rain.draw(dt, touch)
+        if self.msg:
+            if age > 7:
+                self.msg, self.msg_t = None, t + self.rng.uniform(2, 4)
+                return
+            fade = min(1.0, age / 1.5) * (1 if age < 6 else max(0.0, 7 - age))
+            k = np.clip(0.4 * fade + heat * 0.9 * fade, 0, 1)
+            col = BG + (mix(BRED, WHITE, 0.25 * heat[..., None]) - BG) * k[..., None]
+            full = bits == 15
+            s.cells(r0, c0, (bits > 0) & ~full, QG[bits], col, 0.9 * k)
+            g = self.rain.glyphs[r0:r0 + h, c0:c0 + w]
+            s.cells(r0, c0, full[:g.shape[0], :g.shape[1]], g, col, 0.9 * k)
+
+
+class Skyline(Scene):
+    name = "skyline"
+    title = "SECTOR 9 // SKYLINE FEED"
+
+    def setup(self):
+        R, C = self.R, self.C
+        P = 2 * R
+        self.layers = []
+        for speed, hmin, hmax, wmin, wmax, body, wins, dens in (
+            (2.0, 0.25, 0.55, 6, 14, mix(BG, RED, 0.16), shade(RED, 0.45), 0.10),
+            (5.0, 0.18, 0.42, 7, 16, mix(BG, GREEN, 0.10) * 0.8, None, 0.22),
+            (12.0, 0.10, 0.28, 9, 20, BG * 0.62, None, 0.30),
+        ):
+            W = C * 3
+            img = np.zeros((P, W, 3))
+            alpha = np.zeros((P, W), bool)
+            x = 0
+            while x < W - 4:
+                w = min(self.rng.randint(wmin, wmax), W - x)
+                h = int(P * self.rng.uniform(hmin, hmax))
+                top = P - h
+                alpha[top:, x:x + w] = True
+                img[top:, x:x + w] = body
+                img[top, x:x + w] = body * 1.25
+                if self.rng.random() < 0.3:
+                    ax = x + w // 2
+                    alpha[top - 5:top, ax] = True
+                    img[top - 5:top, ax] = body * 1.3
+                for yy in range(top + 2, P - 1, 2):
+                    for xx in range(x + 1, x + w - 1, 2):
+                        if self.rng.random() < dens:
+                            c = wins if wins is not None else self.rng.choice([GREEN, GREEN, RED, ORANGE])
+                            img[yy, xx] = shade(c, self.rng.uniform(0.4, 0.9))
+                x += w + self.rng.randint(0, 3)
+            self.layers.append((speed, img, alpha))
+        self.off = [0.0] * len(self.layers)
+        self.car = -15.0
+        self.trail = []
+        self.drops = [(self.rng.uniform(0, C), self.rng.uniform(0, R)) for _ in range(C // 2)]
+        sky = np.linspace(0, 1, P)[:, None, None] ** 2.2
+        self.sky = np.repeat(BG + (mix(BG, RED, 0.28) - BG) * sky, C, axis=1)
+        yy, xx = np.mgrid[0:P, 0:C]
+        self.yy, self.xx = yy, xx
+
+    def status(self, t):
+        return f"RAIN 94%  SMOG ▂▃▂  {int(t * 7) % 60:02d}°"
+
+    def draw(self, t, dt):
+        s, R, C = self.s, self.R, self.C
+        P = 2 * R
+        s.pix[:] = self.sky
+        cx, cy, rad = C * 0.74, P * 0.30, P * 0.17
+        yy, xx = self.yy, self.xx
+        d = np.hypot(xx - cx, (yy - cy) * (self.asp / 2))
+        disc = d < rad
+        cut = (yy > cy) & (((yy - cy) // 2 + int(t * 3)) % 4 == 0)
+        k = np.clip((yy - (cy - rad)) / (2 * rad), 0, 1)
+        moon = mix(BRED, RED, k[..., None])
+        s.pix[disc & ~cut] = moon[disc & ~cut]
+        halo = np.clip(1 - (d - rad) / (rad * 0.9), 0, 1) * (d >= rad)
+        s.pix += halo[..., None] * (RED - BG) * 0.12
+        for i, (speed, img, alpha) in enumerate(self.layers):
+            self.off[i] = (self.off[i] + speed * dt) % img.shape[1]
+            idx = (np.arange(C) + int(self.off[i])) % img.shape[1]
+            a = alpha[:, idx]
+            s.pix[a] = img[:, idx][a]
+            if i == 2:
+                near = a
+                tops = np.argmax(a, axis=0)
+                for c in range(C):
+                    if a[:, c].any() and (idx[c] * 7) % 31 == 0 and int(t * 2 + c) % 3 == 0:
+                        s.pix[max(0, tops[c] - 1), c] = BRED
+        bx, br = int(C * 0.18), int(R * 0.52)
+        on = int(t * 1.7) % 7 != 0
+        for i, ch in enumerate("ｸﾞﾛｰｽﾄ"):
+            s.put(br + i, bx, ch if on else self.data(), BRED if on else shade(RED, 0.5), 0.8)
+        self.car += 16 * dt
+        if self.car > C + 20:
+            self.car = -15.0
+            self.trail = []
+        cr = R * 0.60 + math.sin(t * 0.8) * 1.2
+        self.trail.append((self.car, cr))
+        self.trail = self.trail[-40:]
+        for j, (x, y) in enumerate(self.trail[:-1]):
+            k = j / len(self.trail)
+            py, px = int(y * 2 + 1), int(x)
+            if 0 <= px < C and 0 <= py < P and not near[py, px]:
+                s.pix[py, px] = mix(s.pix[py, px], ORANGE, 0.7 * k)
+        q = Q(2, 8, self.asp)
+        q.ellipse(8, 2.0, 7, 1.3)
+        q.rect(3, 0.5, 12, 1.5)
+        s.blit(q.m, int(cr), int(self.car), BORANGE)
+        s.put(int(cr), int(self.car) + 7, "▪", WHITE, 0.9)
+        # the near skyline passes in front of the car
+        for r in range(int(cr), int(cr) + 2):
+            for c in range(max(0, int(self.car)), min(C, int(self.car) + 9)):
+                if 0 <= r < R and near[2 * r, c] and near[2 * r + 1, c]:
+                    s.ch[r, c] = " "
+                    s.cov[r, c] = 0
+        nd = []
+        for c, r in self.drops:
+            r += 26 * dt
+            c -= 6 * dt
+            if r >= R or c < 0:
+                r, c = 0, self.rng.uniform(0, C + 10)
+            if 0 <= int(c) < C:
+                s.put(int(r), int(c), "╱", shade(GREEN, 0.35), 0.08)
+            nd.append((c, r))
+        self.drops = nd
+
+
+class Intrusion(Scene):
+    name = "terminal"
+    title = "HEX-7 // SESSION 0x7F3A"
+    PROMPT = f"{HANDLE}@{HOST}:~$ "
+
+    def setup(self):
+        self.target = self.rng.choice(["kestrel-voss.corp", "arasawa-mesh.net", "tessier-nine.zone", "oyelaran-grid.io"])
+        self.script = [
+            ("cmd", "ghostnet --route 7 --exit orbit"),
+            ("out", "proxy chain: lagos > oslo > reykjavik > orbit-3", DIM),
+            ("cmd", f"scan --ice {self.target}"),
+            ("out", "BLACK ICE v9 // 3 sentries // 1 daemon", RED),
+            ("cmd", "inject --payload ghost.daemon --stealth"),
+            ("out", "daemon resident. sentries looking the other way", GREEN),
+            ("cmd", "breach --vault R&D-07"),
+            ("out", "vault keys cracked: 4096/4096", GREEN),
+            ("cmd", "exfil --to dead-drop-19 --wipe-logs"),
+            ("grant",),
+        ]
+        self.lines = []
+        self.i, self.pos, self.timer = 0, 0, 1.0
+        self.grant_t = None
+        self.ice = [1.0, 1.0, 1.0]
+        self.trace = 0.0
+        self.hexr = []
+        self.wave = [0.0] * 300
+
+    def status(self, t):
+        return f"TARGET {self.target.upper()}"
+
+    def advance(self, dt):
+        if self.i >= len(self.script):
+            return
+        self.timer -= dt
+        if self.timer > 0:
+            return
+        step = self.script[self.i]
+        if step[0] == "cmd":
+            if self.pos == 0:
+                self.lines.append([self.PROMPT, GREEN])
+            self.pos += 1
+            self.lines[-1][0] = self.PROMPT + step[1][: self.pos]
+            self.timer = self.rng.uniform(0.02, 0.10)
+            if self.pos >= len(step[1]):
+                self.i, self.pos, self.timer = self.i + 1, 0, 0.9
+        elif step[0] == "out":
+            self.lines.append(["  " + step[1], step[2]])
+            self.i, self.timer = self.i + 1, 0.7
+        else:
+            self.grant_t = 0.0
+            self.i += 1
+
+    def draw(self, t, dt):
+        s, R, C = self.s, self.R, self.C
+        self.advance(dt)
+        prog = self.i / len(self.script)
+        lw = int(C * 0.60)
+        s.box(3, 2, R - 4, lw, shade(GREEN, 0.7), "SESSION LOG", GREEN)
+        rows = R - 9
+        shown = self.lines[-rows:]
+        for k, (text, col) in enumerate(shown):
+            s.text(5 + k, 4, text[: lw - 6], col)
+        if shown and self.grant_t is None and int(t * 2.5) % 2:
+            s.put(5 + len(shown) - 1, 4 + len(shown[-1][0]), "█", BGREEN, 0.7)
+        x0, x1 = lw + 2, C - 3
+        bw = x1 - x0 - 15
+        s.box(3, x0, 11, x1, shade(RED, 0.8), "BLACK ICE v9", RED)
+        for k in range(3):
+            target = max(0.0, 1 - max(0.0, prog * 3.2 - k * 0.7))
+            self.ice[k] += (target - self.ice[k]) * min(1, dt * 2)
+            s.text(5 + k * 2, x0 + 2, f"SENTRY {k + 1}", DIM)
+            s.bar(5 + k * 2, x0 + 12, bw, self.ice[k], RED if self.ice[k] > 0.05 else MUTED)
+        self.trace = min(0.97, self.trace + dt * 0.022)
+        s.box(13, x0, 21, x1, shade(ORANGE, 0.8), "TRACE", ORANGE)
+        s.text(15, x0 + 2, "TRACE", DIM)
+        s.bar(15, x0 + 12, bw, self.trace, ORANGE)
+        self.wave = self.wave[1:] + [math.sin(t * 5) * 0.5 + self.rng.uniform(-0.5, 0.5)]
+        ww = x1 - x0 - 3
+        for i in range(ww):
+            v = self.wave[-ww + i]
+            lvl = max(0, min(7, int((v + 1) / 2 * 7.99)))
+            s.put(18, x0 + 2 + i, SPARK[lvl], shade(ORANGE, 0.5 + 0.5 * i / ww), 0.4)
+            s.put(19, x0 + 2 + i, SPARK[7 - lvl], shade(ORANGE, 0.25 + 0.3 * i / ww), 0.2)
+        s.box(23, x0, R - 4, x1, shade(GREEN, 0.6), "PAYLOAD", GREEN)
+        if self.rng.random() < 0.5:
+            b = [self.rng.randrange(256) for _ in range(max(4, (x1 - x0 - 8) // 3))]
+            self.hexr.append(f"{self.rng.randrange(0x1000, 0xffff):04x} " + " ".join(f"{v:02x}" for v in b))
+        hr = max(1, R - 4 - 25)
+        self.hexr = self.hexr[-hr:]
+        for k, line in enumerate(self.hexr):
+            s.text(25 + k, x0 + 2, line[: x1 - x0 - 3], shade(GREEN, 0.45 + 0.4 * k / hr))
+        if self.grant_t is not None:
+            self.grant_t += dt
+            msg = "ACCESS GRANTED"
+            k = fit_text(msg, C * 0.8, R * 0.4, self.asp, 3)
+            m = text_q(msg, k, self.asp)
+            h, w = (m.shape[0] + 1) // 2, (m.shape[1] + 1) // 2
+            r0, c0 = (R - h) // 2, (C - w) // 2
+            if self.grant_t < 1.0 and self.rng.random() < 0.4:
+                c0 += self.rng.randint(-3, 3)
+            s.box(r0 - 2, c0 - 4, r0 + h + 1, c0 + w + 3, GREEN, "VAULT R&D-07", GREEN)
+            s.blit(m, r0, c0, BGREEN, data=0.12, dcol=GREEN, rng=self.nr)
+            if self.grant_t > 6:
+                self.setup()
+
+
+class Globe(Scene):
+    name = "globe"
+    title = "GLOBAL TRACE // 3 UPLINKS CONVERGING"
+
+    def setup(self):
+        R, C, a = self.R, self.C, self.asp
+        self.rad = min(R * 0.36, C / a * 0.30)
+        self.cy, self.cx = R * 0.47, C * 0.5
+        yy, xx = np.mgrid[0:R * 2, 0:C * 2]
+        self.qX = ((xx + 0.5) / 2 - self.cx) / (self.rad * a)
+        self.qY = (self.cy - (yy + 0.5) / 2) / self.rad
+        r, c = np.mgrid[0:R, 0:C]
+        self.X = (c + 0.5 - self.cx) / (self.rad * a)
+        self.Y = (self.cy - (r + 0.5)) / self.rad
+        self.dots = (r + c) % 3 == 0
+        self.tilt = 0.38
+        rad = math.radians
+        self.targets = [(rad(18), rad(-20)), (rad(-12), rad(110)), (rad(40), rad(-140))]
+        self.sources = [[(rad(self.rng.uniform(-50, 60)), rad(tl + self.rng.uniform(-90, 90))) for _ in range(3)]
+                        for tl in (-20, 110, -140)]
+        self.ping = [self.rng.random() * 0.4 for _ in range(C)]
+        th = np.linspace(0, 2 * math.pi, 900)
+        rr, rz, inc = 1.6, math.radians(-18), 0.32
+        ox, oy, oz = rr * np.cos(th), rr * np.sin(th) * math.sin(inc), rr * np.sin(th) * math.cos(inc)
+        self.orbit = (ox * math.cos(rz) - oy * math.sin(rz), ox * math.sin(rz) + oy * math.cos(rz), oz)
+        self.arcs = []
+        for ti, (tlat, tlon) in enumerate(self.targets):
+            p1 = self.unit(tlat, tlon)
+            for si, (slat, slon) in enumerate(self.sources[ti]):
+                p0 = self.unit(slat, slon)
+                om = math.acos(max(-1, min(1, float(p0 @ p1))))
+                us = np.linspace(0, 1, 70)
+                v = (np.sin((1 - us) * om)[:, None] * p0 + np.sin(us * om)[:, None] * p1) / math.sin(om)
+                v *= (1 + 0.25 * np.sin(us * math.pi))[:, None]
+                self.arcs.append((ti, si, v, us))
+
+    @staticmethod
+    def unit(lat, lon):
+        return np.array([math.cos(lat) * math.sin(lon), math.sin(lat), math.cos(lat) * math.cos(lon)])
+
+    def status(self, t):
+        return f"LATENCY {38 + int(abs(math.sin(t)) * 40)}ms  HOPS 11"
+
+    def view(self, v, rot):
+        x, y, z = v[..., 0], v[..., 1], v[..., 2]
+        x, z = x * math.cos(rot) + z * math.sin(rot), -x * math.sin(rot) + z * math.cos(rot)
+        ct, st = math.cos(self.tilt), math.sin(self.tilt)
+        y, z = y * ct - z * st, y * st + z * ct
+        return x, y, z
+
+    def to_world(self, X, Y, rot):
+        Z = np.sqrt(np.clip(1 - X * X - Y * Y, 0, None))
+        ct, st = math.cos(self.tilt), math.sin(self.tilt)
+        y, z = Y * ct + Z * st, -Y * st + Z * ct
+        x, z = X * math.cos(rot) - z * math.sin(rot), X * math.sin(rot) + z * math.cos(rot)
+        return np.arcsin(np.clip(y, -1, 1)), np.arctan2(x, z), Z
+
+    @staticmethod
+    def land(lat, lon):
+        v = (np.sin(lon * 1.7 + 0.4) * np.cos(lat * 2.6) + 0.55 * np.sin(lon * 3.9 + lat * 3.1)
+             + 0.35 * np.cos(lat * 7.3 - lon * 2.2) + 0.25 * np.sin(lon * 11 + lat * 7))
+        return (v > 0.38) & (np.abs(lat) < 1.3)
+
+    def cell(self, x, y):
+        return (np.asarray((self.cy - y * self.rad)).astype(int),
+                np.asarray(self.cx + x * self.rad * self.asp).astype(int))
+
+    def draw(self, t, dt):
+        s, R, C, a = self.s, self.R, self.C, self.asp
+        rot = t * 0.18
+        rho = np.hypot(self.qX, self.qY)
+        s.blit(np.abs(rho - 1) < 0.7 / (self.rad * 2), 0, 0, shade(RED, 0.8))
+        rc = np.hypot(self.X, self.Y)
+        inc = rc < 0.985
+        lat, lon, Z = self.to_world(np.where(inc, self.X, 0), np.where(inc, self.Y, 0), rot)
+        step = math.radians(30)
+        tol = 0.55 / self.rad
+        gl = inc & ((np.abs((lat + step / 2) % step - step / 2) < tol)
+                    | (np.abs((lon + step / 2) % step - step / 2) < tol / np.maximum(np.cos(lat), 0.25)))
+        s.cells(0, 0, gl, "·", shade(RED, 0.6), 0.1)
+        lam = np.clip(-0.45 * self.X + 0.5 * self.Y + 0.74 * Z, 0, 1)
+        land = inc & self.land(lat, lon)
+        g = np.where(lam > 0.45, "●", np.where(lam > 0.2, "•", "·"))
+        L = lam[..., None]
+        col = BG + (np.where(L > 0.75, BGREEN, GREEN) - BG) * (0.35 + 0.65 * L)
+        s.cells(0, 0, land, g, col, 0.25 + 0.4 * lam)
+        s.cells(0, 0, inc & ~land & self.dots & (lam > 0.3), "·", shade(GREEN, 0.25), 0.05)
+        # orbit ring: front half bright, back half dim and hidden behind the disk
+        ox, oy, oz = self.orbit
+        rr, cc = self.cell(ox, oy)
+        qr = ((self.cy - oy * self.rad) * 2).astype(int)
+        qc = ((self.cx + ox * self.rad * a) * 2).astype(int)
+        ok = (qr >= 0) & (qr < 2 * R) & (qc >= 0) & (qc < 2 * C)
+        front = np.zeros((2 * R, 2 * C), bool)
+        back = np.zeros((2 * R, 2 * C), bool)
+        fsel = ok & (oz < 0)
+        bsel = ok & (oz >= 0) & (ox * ox + oy * oy > 1)
+        front[qr[fsel], qc[fsel]] = True
+        back[qr[bsel], qc[bsel]] = True
+        s.blit(back, 0, 0, shade(ORANGE, 0.35), cov=0.1)
+        s.blit(front, 0, 0, ORANGE)
+        sk = int((t * 0.05 % 1) * len(ox))
+        sx, sy, sz = ox[sk], oy[sk], oz[sk]
+        if sz < 0 or sx * sx + sy * sy > 1:
+            sr, sc = int(self.cy - sy * self.rad), int(self.cx + sx * self.rad * a)
+            s.text(sr, sc - 4, "━━━▐█▌━━━", BORANGE if sz < 0 else shade(ORANGE, 0.5), cov=0.6)
+            if sz < 0:
+                s.tag(sr - 2, sc + 4, "SAT-7 // RELAY", ORANGE)
+        # uplink arcs with packets
+        for ti, si, v, us in self.arcs:
+            tv = self.view(self.unit(*self.targets[ti]), rot)
+            if tv[2] < 0.1:
+                continue
+            x, y, z = self.view(v, rot)
+            vis = ~((z < 0) & (x * x + y * y < 1))
+            r_, c_ = self.cell(x, y)
+            pk = (t * 0.45 + si * 0.33) % 1
+            for j in np.flatnonzero(vis):
+                rj, cj = int(r_[j]), int(c_[j])
+                if 0 <= rj < R and 0 <= cj < C:
+                    if abs(us[j] - pk) < 0.025:
+                        s.put(rj, cj, "◆", WHITE, 0.9)
+                    elif s.ch[rj, cj] in (" ", "·", "•", "●", "▘", "▝", "▖", "▗"):
+                        s.put(rj, cj, "•", shade(BRED, 0.4 + 0.5 * us[j]), 0.3)
+        for ti, tgt in enumerate(self.targets):
+            tx, ty, tz = self.view(self.unit(*tgt), rot)
+            if tz < 0.1:
+                continue
+            tr, tc = int(self.cy - ty * self.rad), int(self.cx + tx * self.rad * a)
+            pulse = (t * 1.2 + ti * 0.3) % 1
+            ring = Q(10, 20, a)
+            ring.ring(20, 10, 4 + pulse * 14, 1.0)
+            ring.ring(20, 10, 4, 0.9)
+            s.blit(ring.m, tr - 5, tc - 10, shade(BRED, 1 - pulse * 0.7))
+            s.put(tr, tc, "◉", WHITE, 0.9)
+            if ti == 0:
+                s.tag(tr - 3, tc + 6, "SECTOR 9 // UPLINK", RED)
+        self.ping = self.ping[1:] + [min(1, abs(self.rng.gauss(0.3, 0.15)) + (0.6 if self.rng.random() < 0.03 else 0))]
+        for c in range(4, C - 4):
+            v = self.ping[c]
+            s.put(R - 4, c, SPARK[int(v * 7.99)], RED if v > 0.7 else shade(GREEN, 0.6), 0.3)
+
+
+def erode(m):
+    e = m.copy()
+    e[1:] &= m[:-1]
+    e[:-1] &= m[1:]
+    e[:, 1:] &= m[:, :-1]
+    e[:, :-1] &= m[:, 1:]
+    return e
+
+
+class Cyberware(Scene):
+    name = "cyberware"
+    title = "KESTREL-VOSS R&D // STOLEN BLUEPRINTS"
+    FILES = [("OPTICS", "ocular_v2.blp", "EXPLODED VIEW"),
+             ("SPINAL", "spine_lattice.blp", "DIAGNOSTIC")]
+    CLOSED = ["ARMS/", "CARDIO/", "NEURAL/"]          # folders that stay shut
+    PER = 10.0
+
+    def setup(self):
+        R, C = self.R, self.C
+        self.tw = max(28, int(C * 0.26))
+        self.pr0, self.pr1 = 4, R - 7
+        self.pc0, self.pc1 = self.tw + 5, C - 3
+        self.ph, self.pw = self.pr1 - self.pr0 - 1, self.pc1 - self.pc0 - 1
+
+    # ---------------------------------------------------------------- shapes
+    def q(self):
+        return Q(self.ph, self.pw, self.asp)
+
+    def make_optic(self, spread):
+        q1, q2, q3, q4 = self.q(), self.q(), self.q(), self.q()
+        W, H = q1.w, q1.h
+        cy = H * 0.5
+        r = min(W * 0.11, H * 0.4 * self.asp)
+        xs = [W * 0.5 + (k - 1.5) * spread * W * 0.2 for k in range(4)]
+        q1.ring(xs[0], cy, r, r * 0.22)                     # housing
+        q1.rect(xs[0] - r * 1.2, cy - 1, xs[0] - r * 0.9, cy + 1)
+        for k in range(8):                                  # iris blades
+            a = k * math.pi / 4
+            q2.wedge(xs[1], cy, r * 0.8, a, a + math.pi / 6)
+        q2.circle(xs[1], cy, r * 0.25, False)
+        q3.circle(xs[2], cy, r * 0.5)                       # lens
+        q3.circle(xs[2] - r * 0.15, cy - r * 0.12 / self.asp, r * 0.14, False)
+        q4.rect(xs[3] - r * 0.45, cy - r * 0.45 / self.asp, xs[3] + r * 0.45, cy + r * 0.45 / self.asp)
+        for k in range(5):                                  # sensor pins
+            y = cy + (k - 2) * r * 0.18 / self.asp
+            q4.seg(xs[3] + r * 0.45, y, xs[3] + r * 0.7, y, 1.2)
+            q4.seg(xs[3] - r * 0.7, y, xs[3] - r * 0.45, y, 1.2)
+        names = ["HOUSING", "IRIS 8-BLADE", "LENS f/0.9", "SENSOR 900MP"]
+        return [q1.m, q2.m, q3.m, q4.m], xs, r, names
+
+    def make_spine(self):
+        q = self.q()
+        W, H = q.w, q.h
+        n = 11
+        boxes = []
+        for k in range(n):
+            y0 = H * 0.06 + k * H * 0.88 / n
+            y1 = y0 + H * 0.88 / n * 0.72
+            x = W * 0.5 + W * 0.04 * math.sin(k * 0.6)
+            bw = W * (0.07 + 0.01 * k / n)
+            q.rect(x - bw, y0, x + bw, y1)
+            q.rect(x - bw * 2.1, (y0 + y1) / 2 - 1, x + bw * 2.1, (y0 + y1) / 2 + 1)
+            q.rect(x - 1, y1, x + 1, y1 + H * 0.88 / n * 0.28)
+            boxes.append((x, y0, y1, bw))
+        return q.m, boxes
+
+    # ---------------------------------------------------------------- frame
+    def status(self, t):
+        return "DECRYPT AES-256  //  2 FILES"
+
+    def callout(self, x, y, label, side, col):
+        """Leader line from a quarter-pixel point to a label above (side<0) or below."""
+        s = self.s
+        r, c = self.pr0 + 1 + int(y / 2), self.pc0 + 1 + int(x / 2)
+        tr = r + side * (self.ph // 2 - 3)
+        for rr in range(min(r, tr) + 1, max(r, tr)):
+            s.put(rr, c, "│", shade(col, 0.6), 0.1)
+        s.put(r, c, "◆", col, 0.8)
+        s.tag(tr, c - len(label) // 2 - 1, label, col)
+
+    def draw(self, t, dt):
+        s, R, C, a = self.s, self.R, self.C, self.asp
+        k = int(t / self.PER) % len(self.FILES)
+        T = t % self.PER
+        folder, fname, style = self.FILES[k]
+        s.box(self.pr0, 2, self.pr1, self.tw + 2, shade(GREEN, 0.6), "/mnt/dead-drop-19", GREEN)
+        rows = [("▾ CYBERWARE/", 0, None)]
+        for i, (fo, fn, _) in enumerate(self.FILES):
+            opened = i == k and T > 0.6
+            rows.append((("▾ " if opened else "▸ ") + fo + "/", 1, None))
+            if opened:
+                rows.append((fn, 2, i))
+                rows.append((f"{fo.lower()}_specs.pdf", 2, None))
+        rows += [("▸ " + f, 1, None) for f in self.CLOSED]
+        for j, (txt, ind, fi) in enumerate(rows):
+            r = self.pr0 + 2 + j
+            line = "  " * ind + txt
+            if fi is not None and T > 1.2:
+                s.tag(r, 4, line[: self.tw - 4].ljust(self.tw - 6), GREEN)
+            else:
+                s.text(r, 5, line[: self.tw - 4], GREEN if txt.startswith("▾") else shade(GREEN, 0.6))
+        for j, line in enumerate((f"size   {41 + k * 13}.{k}MB", f"layers {12 + k * 5}", "owner  kestrel-voss r&d", "status STOLEN")):
+            s.text(self.pr1 - 5 + j, 5, line, DIM if j < 3 else ORANGE)
+        s.box(self.pr0, self.pc0, self.pr1, self.pc1, shade(GREEN, 0.6), fname, GREEN)
+        s.tag(self.pr0, self.pc1 - len(style) - 4, style, ORANGE)
+        r0, c0, ph, pw = self.pr0 + 1, self.pc0 + 1, self.ph, self.pw
+        # blueprint grid in the background
+        for rr in range(r0, r0 + ph, 3):
+            for cc in range(c0, c0 + pw, 6):
+                s.put(rr, cc, "+", shade(GREEN, 0.18), 0.02)
+        if T < 1.4:
+            s.text(r0 + ph // 2 - 1, c0 + pw // 2 - 12, "DECRYPTING " + fname[:14], DIM)
+            s.bar(r0 + ph // 2 + 1, c0 + pw // 2 - 15, 30, T / 1.4, ORANGE)
+            return
+        T -= 1.4
+        if k == 0:
+            spread = max(0.0, 1 - max(0.0, T - 3.5) / 2.0)
+            parts, xs, rad, names = self.make_optic(spread)
+            cols = [GREEN, ORANGE, BGREEN, GREEN]
+            for i, (m, x, nm) in enumerate(zip(parts, xs, names)):
+                s.blit(m, r0, c0, cols[i], data=0.1 if i == 0 else 0.0, dcol=BGREEN, rng=self.nr)
+                if spread > 0.3:
+                    self.callout(x, self.q().h * 0.5 + rad / a * 1.1, nm, 1, cols[i])
+            if spread == 0:
+                s.tag(r0 + ph - 3, c0 + pw // 2 - 12, "ASSEMBLED // OCULAR V2", GREEN)
+        else:
+            m, boxes = self.make_spine()
+            n = len(boxes)
+            scan = min(n - 1, int(T / 0.6))
+            fault = 7
+            for i, (x, y0, y1, bw) in enumerate(boxes):
+                q = self.q()
+                q.rect(x - bw * 2.2, y0 - 1, x + bw * 2.2, y1 + 3)
+                part = m & q.m
+                if i < scan:
+                    col = RED if i == fault else GREEN
+                elif i == scan:
+                    col = BORANGE
+                else:
+                    col = shade(GREEN, 0.4)
+                s.blit(part, r0, c0, col, data=0.15 if i <= scan else 0, dcol=BRED if i == fault else BGREEN, rng=self.nr)
+                rr = r0 + int((y0 + y1) / 4)
+                cc = c0 + int((x + bw * 2.4) / 2) + 2
+                if i < scan:
+                    s.text(rr, cc, f"L{i + 1:02d} " + ("FAULT // FIRMWARE 0.9b" if i == fault else "OK"),
+                           RED if i == fault else GREEN)
+            sr = r0 + int(boxes[scan][1] / 2)
+            for cc in range(c0, c0 + pw):
+                if s.ch[sr, cc] == " ":
+                    s.put(sr, cc, "─", shade(ORANGE, 0.7), 0.3)
+            if scan > fault:
+                s.tag(r0 + 1, c0 + 2, "EXPLOIT TARGET // L08", RED)
+
+
+class Chip(Scene):
+    name = "chip"
+    title = "HEX-7 // NEURAL DIE"
+
+    def setup(self):
+        R, C, a = self.R, self.C, self.asp
+        dh = int(R * 0.5)
+        dw = min(int(dh * a), int(C * 0.42))
+        self.r0, self.c0 = (R - dh) // 2, (C - dw) // 2
+        self.r1, self.c1 = self.r0 + dh, self.c0 + dw
+        self.traces = []
+        for side in ("l", "r", "t", "b"):
+            n = 6 if side in "lr" else 9
+            for k in range(n):
+                if side in "lr":
+                    r = self.r0 + 2 + k * (dh - 4) // (n - 1)
+                    c = self.c0 - 1 if side == "l" else self.c1 + 1
+                    path = []
+                    d = -1 if side == "l" else 1
+                    bend = c + d * self.rng.randint(3, max(4, (self.c0 if side == "l" else C - self.c1) - 8))
+                    tr = max(3, min(R - 4, r + self.rng.randint(-6, 6)))
+                    for cc in range(c, bend, d):
+                        path.append((r, cc))
+                    for rr in range(r, tr, 1 if tr > r else -1):
+                        path.append((rr, bend))
+                    edge = 0 if side == "l" else C - 1
+                    for cc in range(bend, edge, d):
+                        path.append((tr, cc))
+                else:
+                    c = self.c0 + 3 + k * (dw - 6) // (n - 1)
+                    r = self.r0 - 1 if side == "t" else self.r1 + 1
+                    d = -1 if side == "t" else 1
+                    edge = 0 if side == "t" else R - 1
+                    path = [(rr, c) for rr in range(r, edge, d)]
+                self.traces.append((path[::-1], self.rng.uniform(0, 1), self.rng.uniform(0.25, 0.6)))
+        self.cores = []
+        cw, chh = (dw - 6) // 4, (dh - 4) // 3
+        for j in range(3):
+            for i in range(4):
+                self.cores.append((self.r0 + 3 + j * chh, self.c0 + 3 + i * cw, chh - 1, cw - 2))
+        self.order = list(range(12))
+        self.rng.shuffle(self.order)
+        self.hexr = []
+
+    def status(self, t):
+        return f"CLK 4.{int(t * 13) % 10}GHz  TEMP {61 + int(t) % 9}°C"
+
+    @staticmethod
+    def seg_char(p, q):
+        return "─" if p[0] == q[0] else "│"
+
+    def draw(self, t, dt):
+        s, R, C = self.s, self.R, self.C
+        for path, ph, sp in self.traces:
+            for i in range(len(path)):
+                p = path[i]
+                q = path[i + 1] if i + 1 < len(path) else path[i - 1]
+                prev = path[i - 1] if i else q
+                ch = "─" if prev[0] == p[0] == q[0] else "│" if prev[1] == p[1] == q[1] else "┼"
+                if ch == "┼":
+                    dn = (q[0] - p[0]) or (prev[0] - p[0])
+                    rt = (q[1] - p[1]) or (prev[1] - p[1])
+                    ch = {(1, 1): "┌", (1, -1): "┐", (-1, 1): "└", (-1, -1): "┘"}.get((dn, rt), "┼")
+                s.put(p[0], p[1], ch, shade(GREEN, 0.35), 0.1)
+            n = len(path)
+            head = int(((t * sp + ph) % 1) * (n + 8))
+            for k in range(6):
+                j = head - k
+                if 0 <= j < n:
+                    r, c = path[j]
+                    s.put(r, c, "█" if k == 0 else s.ch[r, c], mix(BGREEN, WHITE, 0.3) if k == 0 else shade(BGREEN, 1 - k / 6), 0.9)
+        s.box(self.r0, self.c0, self.r1, self.c1, GREEN)
+        for c in range(self.c0 + 1, self.c1, 2):
+            s.put(self.r0 - 1, c, "▄", shade(DIM, 0.8), 0.1)
+            s.put(self.r1 + 1, c, "▀", shade(DIM, 0.8), 0.1)
+        for r in range(self.r0 + 1, self.r1):
+            s.put(r, self.c0 - 1, "▐", shade(DIM, 0.8), 0.1)
+            s.put(r, self.c1 + 1, "▌", shade(DIM, 0.8), 0.1)
+        per = 2.6
+        nroot = int(t / per) % 14
+        for idx, (r0, c0, h, w) in enumerate(self.cores):
+            rank = self.order.index(idx)
+            if rank < nroot:
+                col, label = GREEN, "ROOT"
+            elif rank == nroot:
+                col, label = ORANGE, "...."
+            else:
+                col, label = shade(RED, 0.6), "LOCK"
+            s.box(r0, c0, r0 + h - 1, c0 + w - 1, col)
+            s.text(r0, c0 + 1, f"C{idx + 1:02d}", col)
+            for rr in range(r0 + 1, r0 + h - 1):
+                for cc in range(c0 + 1, c0 + w - 1):
+                    if rank < nroot:
+                        if self.rng.random() < 0.5:
+                            s.put(rr, cc, self.data(), shade(GREEN, self.rng.uniform(0.4, 0.9)), 0.4)
+                    elif rank > nroot:
+                        if (rr + cc) % 3 == 0:
+                            s.put(rr, cc, "·", shade(RED, 0.35), 0.05)
+            if rank == nroot:
+                p = (t / per) % 1
+                s.bar(r0 + h // 2, c0 + 1, w - 2, p, ORANGE)
+            s.text(r0 + h - 1, c0 + w - 6, label, col)
+        s.tag(self.r1 + 2, self.c0, "HEX-7 // 7nm NEURAL DIE", GREEN)
+        rooted = min(12, nroot)
+        s.tag(self.r1 + 2, self.c1 - 14, f"ROOTED {rooted:02d}/12", ORANGE if rooted < 12 else GREEN)
+        if self.rng.random() < 0.4:
+            self.hexr.append(f"{self.rng.randrange(0x10000):04X}:" + "".join(f"{self.rng.randrange(256):02X}" for _ in range(4)))
+        self.hexr = self.hexr[-(self.r1 - self.r0):]
+        for k, line in enumerate(self.hexr):
+            s.text(self.r0 + k, C - 18, line, shade(GREEN, 0.3 + 0.5 * k / max(1, len(self.hexr))), cov=0.15)
+
+
+class Servers(Scene):
+    name = "servers"
+    title = "DC-04 // COLD AISLE"
+
+    def setup(self):
+        R, C = self.R, self.C
+        self.rw = 16
+        self.n = max(3, min(7, (C - 8) // (self.rw + 3)))
+        self.x0 = (C - (self.n * (self.rw + 3) - 3)) // 2
+        self.top, self.bot = 6, R - 8
+        self.units = self.bot - self.top - 1
+        self.order = list(range(self.n))
+        self.rng.shuffle(self.order)
+        self.leds = self.nr.random((self.n, self.units, 3))
+        self.rate = self.nr.uniform(2, 9, (self.n, self.units, 3))
+
+    def status(self, t):
+        return f"INLET 18°C  LOAD {70 + int(abs(math.sin(t * 0.3)) * 25)}%"
+
+    def draw(self, t, dt):
+        s, R, C = self.s, self.R, self.C
+        per = 6.0
+        stage = t / per
+        infected = int(stage)
+        halftone_floor(self, t * 0.2, self.bot + 2, GREEN, 0.5)
+        for i in range(self.n):
+            x = self.x0 + i * (self.rw + 3)
+            rank = self.order.index(i)
+            if rank < infected:
+                front = self.units
+            elif rank == infected:
+                front = int((stage % 1) * self.units)
+            else:
+                front = -1
+            bad = front >= 0
+            s.box(self.top, x, self.bot, x + self.rw - 1, RED if bad else shade(GREEN, 0.5))
+            s.text(self.top, x + 2, f"R{i + 1:02d}", RED if bad else shade(GREEN, 0.8))
+            for u in range(self.units):
+                r = self.top + 1 + u
+                hit = u < front
+                on = (np.sin(t * self.rate[i, u] + self.leds[i, u] * 6) > 0)
+                if hit:
+                    leds = "".join("●" if o else "·" for o in on[:2])
+                    s.text(r, x + 2, leds, BRED, cov=0.6)
+                    bay = "".join(self.data() if self.rng.random() < 0.4 else "▌" for _ in range(self.rw - 8))
+                    sh = self.rng.choice((0, 0, 0, 1, -1))
+                    s.text(r, x + 5 + sh, bay, shade(RED, self.rng.uniform(0.5, 0.9)), cov=0.35)
+                else:
+                    leds = "".join("●" if o else "·" for o in on[:2])
+                    s.text(r, x + 2, leds, BGREEN if on[0] else shade(GREEN, 0.5), cov=0.5)
+                    s.text(r, x + 5, "▌" * (self.rw - 8), shade(GREEN, 0.18 + 0.1 * on[2]), cov=0.05)
+                s.put(r, x + self.rw - 2, "░", shade(DIM, 0.5), 0.05)
+            # uplink cable over the rack
+            cc = x + self.rw // 2
+            for r in range(3, self.top):
+                pulse = (r + int(t * 12)) % 4 == 0
+                col = (BORANGE if pulse else shade(ORANGE, 0.5)) if bad else (shade(GREEN, 0.6) if pulse else shade(GREEN, 0.25))
+                s.put(r, cc, "┃" if bad else "│", col, 0.4 if bad else 0.1)
+            if bad and front < self.units:
+                s.tag(self.bot + 1, x, "INFECTING", ORANGE)
+            elif bad:
+                s.tag(self.bot + 1, x, "COMPROMISED", RED)
+        s.text(3, 2, "━" * (C - 4), shade(ORANGE, 0.35), cov=0.1)
+        s.tag(self.top - 2, self.x0, f"COMPROMISED {min(infected, self.n)}/{self.n}", RED)
+        s.tag(self.top - 2, self.x0 + 22, "EXFIL ▸ DEAD-DROP-19", ORANGE)
+
+
+class Cameras(Scene):
+    name = "cameras"
+    title = "CAM 04 // 9TH & KESTREL"
+    WALK = 12.0
+    LOOP = 15.0
+    HC = 6.0           # camera height above the street, metres
+    PATH_X = -3.8      # the walker keeps to the left sidewalk
+
+    def setup(self):
+        R, C, a = self.R, self.C, self.asp
+        self.r0, self.c0 = 3, 3
+        self.h, self.w = R - 7, C - 6
+        ph, pw = 2 * (self.h - 2), self.w - 2
+        self.ph, self.pw = ph, pw
+        self.f = pw * 0.42
+        self.vx, self.vy = pw * 0.8, -ph * 0.22        # vanishing point above the frame: looking down
+        yy, xx = np.mgrid[0:ph, 0:pw] + 0.5
+        Y = (yy - self.vy) * a / 2
+        z = self.f * self.HC / Y
+        X = (xx - self.vx) * z / self.f
+        lum = np.clip(1.1 - z / 40, 0.35, 1)
+        fr = lambda v, p: (v / p) % 1
+        img = np.zeros((ph, pw))
+        side = (X > -6) & (X < -2)                       # sidewalk with paving slabs
+        img[side] = 0.3
+        img[side & ((fr(X, 1.2) < 0.06) | (fr(z, 1.2) < 0.06))] = 0.2
+        img[(X >= -2) & (X < -1.75)] = 0.85              # curb
+        road = (X >= -1.75) & (X < 9)
+        img[road] = 0.08
+        img[road & (np.abs(X - 3.6) < 0.12) & (fr(z, 6) < 0.5)] = 0.7
+        img[road & (z > 6) & (z < 8.5) & (fr(X + 1.75, 1.3) < 0.55)] = 0.5
+        img[(X >= 9) & (X < 9.25)] = 0.85
+        img[X >= 9.25] = 0.3
+        base = X <= -6                                   # building line: dark, with a lit shopfront strip
+        img[base] = 0.05
+        shop = (X > -6.4) & (X <= -6) & (fr(z, 9) < 0.55)
+        self.lit = shop
+        img[shop] = 0.4
+        # parked cars, seen from above
+        for cx0, cz0 in ((-1.4, 16), (5.5, 9.5), (-1.4, 30)):
+            car = (X > cx0) & (X < cx0 + 1.9) & (z > cz0) & (z < cz0 + 4.4)
+            roof = (X > cx0 + 0.3) & (X < cx0 + 1.6) & (z > cz0 + 1.3) & (z < cz0 + 3.2)
+            img[car] = 0.18
+            img[roof] = 0.42
+        # streetlamp pools
+        for lz in (6.0, 20.0, 34.0):
+            img += 0.32 * np.exp(-((X + 2.6) ** 2 + (z - lz) ** 2) / 9) * ~base
+        self.img = np.clip(img * lum, 0, 1)
+        self.yy = yy
+
+    def status(self, t):
+        return "PTZ 214°  TILT -38°  REC ●"
+
+    def project(self, X, z, hgt=0.0):
+        """World point (X across, z along the street, height) -> (pixel col, pixel row)."""
+        return self.vx + X * self.f / z, self.vy + self.f * (self.HC - hgt) / z / (self.asp / 2)
+
+    def figure(self, z, phase):
+        """Walker as a quarter-pixel mask: two-segment legs, counter-swinging arms, body bob."""
+        q = Q(self.h - 2, self.w - 2, self.asp)
+        fx, fy = self.project(self.PATH_X, z)
+        _, hy = self.project(self.PATH_X, z, 1.8)
+        nx, ny = self.project(self.PATH_X, z - 0.8)        # where it is heading, on screen
+        dx, dy = (nx - fx) * 2, ny - fy
+        dn = math.hypot(dx, dy * self.asp) or 1
+        dx, dy = dx / dn, dy / dn                          # unit step direction, quarter coords
+        x, hgt = fx * 2, fy - hy
+        bob = abs(math.cos(phase)) * hgt * 0.025
+        y = lambda k: hy + k * hgt - bob
+        u = 0.2 * self.f / z * 2
+        stride = hgt * 0.16 * self.asp                     # in quarter cols along the heading
+        q.circle(x + dx * stride * 0.06, y(0.09), u * 0.6)
+        q.poly([(x - u * 1.1, y(0.19)), (x + u * 1.1, y(0.19)), (x + u * 0.8, y(0.53)), (x - u * 0.8, y(0.53))])
+        for side, p in ((-1, phase), (1, phase + math.pi)):
+            sw, lift = math.sin(p), max(0.0, math.cos(p))
+            hx, hyy = x + side * u * 0.45, y(0.53)
+            fx2 = x + side * u * 0.5 + dx * sw * stride
+            fy2 = fy - lift * hgt * 0.06 + dy * sw * stride / self.asp
+            kx = (hx + fx2) / 2 + dx * hgt * 0.06 * self.asp * (0.4 + lift)
+            ky = (hyy + fy2) / 2 + dy * hgt * 0.06 * (0.4 + lift) - lift * hgt * 0.03
+            q.seg(hx, hyy, kx, ky, u * 0.55)
+            q.seg(kx, ky, fx2, fy2, u * 0.48)
+            # arm swings against the leg on the same side
+            sx, sy = x + side * u * 1.0, y(0.22)
+            ex = sx + side * u * 0.15 - dx * sw * stride * 0.35
+            ey = sy + hgt * 0.16 - dy * sw * stride * 0.35 / self.asp
+            hx2 = ex - dx * sw * stride * 0.3 + side * u * 0.05
+            hy2 = ey + hgt * 0.15
+            q.seg(sx, sy, ex, ey, u * 0.4)
+            q.seg(ex, ey, hx2, hy2, u * 0.36)
+        return q.m, hy / 2, fy / 2, fx
+
+    def draw(self, t, dt):
+        s = self.s
+        r0, c0, h, w = self.r0, self.c0, self.h, self.w
+        ph, pw = self.ph, self.pw
+        T = t % self.LOOP
+        s.box(r0, c0, r0 + h - 1, c0 + w - 1, shade(GREEN, 0.6), "CAM 04 // LIVE", GREEN)
+        nrng = np.random.default_rng(int(t * 15))
+        img = self.img + nrng.normal(0, 0.03, self.img.shape)
+        band = (t * 0.4 % 1.4) * ph
+        img += np.clip(1 - np.abs(self.yy - band) / 3, 0, 1) * 0.12
+        img = np.clip(img, 0, 1)[..., None]
+        px = BG * 0.8 + (GREEN * 0.6 - BG * 0.8) * img
+        px[self.lit] = mix(px[self.lit], ORANGE, 0.5)
+        s.pix[2 * (r0 + 1):2 * (r0 + 1) + ph, c0 + 1:c0 + 1 + pw] = px
+        if T < self.WALK:
+            z = 26.0 - 23.0 * (T / self.WALK)
+            sx, sy = self.project(self.PATH_X + 0.9, z + 0.6)
+            yy, xx = np.mgrid[0:ph, 0:pw]
+            sh = np.exp(-(((xx - sx) / (8 / z * 4)) ** 2 + ((yy - sy) / (3 / z * 4)) ** 2))[..., None]
+            blk = s.pix[2 * (r0 + 1):2 * (r0 + 1) + ph, c0 + 1:c0 + 1 + pw]
+            s.pix[2 * (r0 + 1):2 * (r0 + 1) + ph, c0 + 1:c0 + 1 + pw] = blk * (1 - 0.6 * sh) + BG * 0.6 * sh
+            m, top, feet, fx = self.figure(z, t * 6.0)
+            bits = cellbits(m)
+            hh, ww = bits.shape
+            cov = np.array([bin(i).count("1") for i in range(16)])[bits]
+            rows = np.arange(hh)
+            tear = (np.sin(rows * 0.7 + t * 9) > 0.88) | (nrng.random(hh) < 0.06)
+            shift = np.where(tear, nrng.integers(-3, 4, hh), 0)
+            for r in range(hh):
+                if shift[r] and cov[r].any():
+                    cov[r] = np.roll(cov[r], shift[r])
+            # chromatic ghost: a dim orange copy one cell to the side
+            ghost = np.roll(cov, 1 + int(t * 3) % 2, axis=1) > 0
+            ghost &= cov == 0
+            s.cells(r0 + 1, c0 + 1, ghost & (nrng.random((hh, ww)) < 0.6),
+                    np.array(list(":;")) [nrng.integers(0, 2, (hh, ww))], shade(ORANGE, 0.55), 0.1)
+            ramp = [np.array(list(c)) for c in ("", ".:", "-=+*", "x%&$", "#@%&")]
+            g = np.full((hh, ww), " ")
+            for n in range(1, 5):
+                sel_n = cov == n
+                g[sel_n] = ramp[n][nrng.integers(0, len(ramp[n]), sel_n.sum())]
+            glitch = (cov > 0) & (nrng.random((hh, ww)) < 0.1)
+            g[glitch] = DATA[nrng.integers(0, len(DATA), glitch.sum())]
+            sel = cov > 0
+            # knock the feed out behind the glyphs so the figure reads as a hole in the image
+            dark = np.repeat(sel, 2, axis=0)
+            win = s.pix[2 * (r0 + 1):2 * (r0 + 1) + 2 * hh, c0 + 1:c0 + 1 + ww]
+            win[dark] = mix(BG * 0.55, RED, 0.12)
+            col = np.where(glitch[..., None], WHITE, np.where((cov >= 3)[..., None], BRED, RED))
+            s.cells(r0 + 1, c0 + 1, sel, g, col, np.where(cov >= 3, 0.5, 0.25))
+            # face-recognition box that never locks
+            hr = r0 + 1 + int(top)
+            fc = c0 + 1 + int(fx)
+            half = max(2, int((feet - top) * 0.22))
+            if int(t * 4) % 3 and r0 + 3 < hr < r0 + h - 4:
+                fr0, fr1 = hr - 1, hr + max(1, half // 2 + 1)
+                for c in range(fc - half, fc + half + 1):
+                    s.put(fr0, c, "─", ORANGE, 0.3)
+                    s.put(fr1, c, "─", ORANGE, 0.3)
+                for r in range(fr0, fr1 + 1):
+                    s.put(r, fc - half, "│", ORANGE, 0.3)
+                    s.put(r, fc + half, "│", ORANGE, 0.3)
+                s.tag(fr0 - 1, fc - half, "FACE ID: NO MATCH // SPOOFED", ORANGE)
+            s.text(r0 + h - 3, c0 + w - 26, f"OBJECT? {z:5.1f} m  IGNORED", shade(RED, 0.8))
+        s.text(r0 + 2, c0 + 3, "● REC", RED if int(t * 1.5) % 2 else shade(RED, 0.4), cov=0.5)
+        s.text(r0 + h - 3, c0 + 3, f"03:07:{int(42 + t) % 60:02d}:{int(t * 30) % 30:02d}", FG)
+        s.tag(r0 + 2, c0 + w - 26, "PERSONS DETECTED: 0", GREEN)
+        s.tag(r0 + 4, c0 + w - 26, "MOTION: NONE", GREEN)
+
+
+def line_cells(r0, c0, r1, c1):
+    n = max(abs(r1 - r0), abs(c1 - c0), 1)
+    return [(round(r0 + (r1 - r0) * i / n), round(c0 + (c1 - c0) * i / n)) for i in range(n + 1)]
+
+
+def path_glyph(dr, dc):
+    if dr == 0:
+        return "━"
+    if dc == 0:
+        return "┃"
+    return "╲" if (dr > 0) == (dc > 0) else "╱"
+
+
+class Blackout(Scene):
+    name = "blackout"
+    title = "GRID 7 // POWER DISTRIBUTION"
+    CYCLE = 22.0
+
+    def setup(self):
+        R, C, a = self.R, self.C, self.asp
+        self.blocks = []
+        bw, bh = 11, 4
+        top, left = 4, 3
+        self.srows = list(range(top, R - 4, bh + 1))
+        self.scols = list(range(left, C - 3, bw + 2))
+        for r0 in self.srows:
+            for c0 in self.scols:
+                h, w = min(bh, R - 5 - r0), min(bw, C - 4 - c0)
+                if h > 1 and w > 3:
+                    self.blocks.append((r0 + 1, c0 + 1, h, w))
+        self.or_, self.oc = R * 0.55, C * 0.32
+        self.wins = {}
+        for b in self.blocks:
+            r0, c0, h, w = b
+            self.wins[b] = [(r, c) for r in range(r0, r0 + h) for c in range(c0, c0 + w, 2) if self.rng.random() < 0.65]
+        self.dist = {b: math.hypot(b[1] + b[3] / 2 - self.oc, (b[0] + b[2] / 2 - self.or_) * a) for b in self.blocks}
+        self.maxd = max(self.dist.values())
+        # our relay route stays lit: along one street row, up one street column, then on
+        ra, rb = self.srows[len(self.srows) * 2 // 3], self.srows[max(0, len(self.srows) // 4)]
+        cb = self.scols[len(self.scols) // 2] - 1
+        self.route = ([(ra, c) for c in range(2, cb)] + [(r, cb) for r in range(ra, rb, -1)]
+                      + [(rb, c) for c in range(cb, C - 2)])
+        rs = set(self.route)
+        self.relay = {b for b in self.blocks
+                      if any((r, c) in rs for r in range(b[0] - 1, b[0] + b[2] + 1) for c in range(b[1] - 2, b[1] + b[3] + 2))}
+
+    def front(self, t):
+        T = t % self.CYCLE
+        return T / (self.CYCLE - 5) * (self.maxd + 6)
+
+    def status(self, t):
+        f = self.front(t)
+        dark = sum(1 for b in self.blocks if self.dist[b] < f and b not in self.relay)
+        return f"DARK {dark}/{len(self.blocks)}  LOAD {max(0, 100 - int(100 * dark / len(self.blocks)))}%"
+
+    def draw(self, t, dt):
+        s, R, C, a = self.s, self.R, self.C, self.asp
+        f = self.front(t)
+        for b in self.blocks:
+            d = self.dist[b]
+            relay = b in self.relay
+            for (r, c) in self.wins[b]:
+                if d < f - 2:
+                    if relay:
+                        s.put(r, c, "▪", shade(GREEN, 0.75), 0.4)
+                    else:
+                        s.put(r, c, "·", shade(MUTED, 0.9), 0.02)
+                elif d < f:
+                    on = self.rng.random() < 0.5
+                    s.put(r, c, "▪", BRED if on else shade(RED, 0.3), 0.6 if on else 0.1)
+                else:
+                    s.put(r, c, "▪", shade(ORANGE, 0.45 + 0.35 * ((r * 7 + c * 3) % 5) / 4), 0.3)
+        # relay route with pulses
+        n = len(self.route)
+        for i, (r, c) in enumerate(self.route):
+            nr, nc = self.route[min(n - 1, i + 1)]
+            g = path_glyph(nr - r, nc - c) if (nr, nc) != (r, c) else "━"
+            hot = (i - int(t * 30)) % 18 == 0
+            s.put(r, c, g, WHITE if hot else GREEN, 0.9 if hot else 0.4)
+        s.put(int(self.or_), int(self.oc), "◉", BRED, 0.9)
+        s.tag(int(self.or_) - 2, int(self.oc) + 2, "SUBSTATION 7 // OFFLINE" if f > 2 else "SUBSTATION 7", RED)
+        r, c = self.route[-1]
+        s.tag(r - 2, C - 22, "RELAY 19 // OURS", GREEN)
+
+
+class Worm(Scene):
+    name = "worm"
+    title = "SUBNET 10.7.0.0/16 // WORM"
+    TYPES = ["SRV", "CAM", "PHN", "RTR", "PLC", "NAS", "ATM", "TV"]
+
+    def setup(self):
+        R, C, a = self.R, self.C, self.asp
+        hr = 15.0                                   # hex radius in quarter columns (flat-top)
+        hh = math.sqrt(3) * hr / 2 / a              # half-height in quarter rows
+        nx, ny = 9, 5                               # lattice of possible host spots
+        sx = (2 * C - 2 * hr - 16) / (nx - 1)
+        sy = max(2 * hh + 2, (2 * R - 2 * hh - 26) / (ny - 0.5))
+        x0 = (2 * C - (nx - 1) * sx) / 2
+        y0 = (2 * R - (ny - 0.5) * sy) / 2 + 2
+        pos = {(i, j): (x0 + i * sx, y0 + j * sy + (sy / 2 if i % 2 else 0)) for i in range(nx) for j in range(ny)}
+
+        def close(p_, q_):
+            (x1, y1), (x2, y2) = pos[p_], pos[q_]
+            return math.hypot((x1 - x2) / sx, (y1 - y2) / sy)
+
+        # NETRUNNER sits in the middle; three arms reach out from it, hosts kept apart
+        start_ij = (nx // 2, ny // 2)
+        cells, tree = [start_ij], []
+        free = lambda c: c not in cells and all(close(c, u) > 1.3 for u in cells)
+        base = self.rng.uniform(0, 2 * math.pi)
+        for arm in range(3):
+            ang = base + arm * 2 * math.pi / 3 + self.rng.uniform(-0.3, 0.3)
+            dx, dy = math.cos(ang), math.sin(ang)
+            tip = start_ij
+            for step in range(4):
+                tx, ty = pos[tip]
+                best = None
+                for c in pos:
+                    if not free(c):
+                        continue
+                    d = close(tip, c)
+                    if not 1.3 < d < 2.6:
+                        continue
+                    vx, vy = (pos[c][0] - tx) / sx, (pos[c][1] - ty) / sy
+                    score = (vx * dx + vy * dy) / d + self.rng.uniform(-0.35, 0.35)
+                    if score > 0.2 and (best is None or score > best[0]):
+                        best = (score, c)
+                if best is None:
+                    break
+                cells.append(best[1])
+                tree.append((tip, best[1]))
+                tip = best[1]
+        # a few side twigs off the arms, up to 15 hosts
+        tries = 0
+        while len(cells) < 15 and tries < 200:
+            tries += 1
+            par = self.rng.choice(cells[1:])
+            opts = [c for c in pos if free(c) and 1.3 < close(par, c) < 2.2]
+            if opts:
+                c = self.rng.choice(opts)
+                cells.append(c)
+                tree.append((par, c))
+        self.nodes = []
+        fill_all = np.zeros((2 * R, 2 * C), bool)
+        for i, j in cells:
+            cx, cy = pos[(i, j)]
+            q = Q(R, C, a)
+            q.poly([(cx + hr * math.cos(k * math.pi / 3), cy + hr * math.sin(k * math.pi / 3) / a) for k in range(6)])
+            fill = q.m.copy()
+            fill_all |= fill
+            kind = self.rng.choice(self.TYPES)
+            self.nodes.append(dict(i=i, j=j, r=int(cy / 2), c=int(cx / 2), out=fill & ~erode(fill),
+                                   label=f"{kind}-{self.rng.randrange(10, 99)}", fw=False))
+        self.inside = cellbits(fill_all) > 0
+        idx = {(n["i"], n["j"]): k for k, n in enumerate(self.nodes)}
+        start = idx[start_ij]
+        for k in self.rng.sample([k for k in range(len(self.nodes)) if k != start], 2):
+            self.nodes[k]["fw"] = True
+            self.nodes[k]["label"] = "FIREWALL"
+        self.nodes[start].update(label="NETRUNNER", fw=False)
+        self.start = start
+        edges = {(min(idx[p_], idx[c_]), max(idx[p_], idx[c_])) for p_, c_ in tree}
+        self.edges = sorted(edges)
+        # infection times (Dijkstra), firewalls hold it up
+        inf = {start: 0.5}
+        todo = [start]
+        while todo:
+            todo.sort(key=lambda k: inf[k])
+            a_ = todo.pop(0)
+            for e in self.edges:
+                if a_ in e:
+                    b_ = e[0] + e[1] - a_
+                    tb = inf[a_] + self.rng.uniform(1.6, 3.0) + (3.0 if self.nodes[b_]["fw"] else 0)
+                    if tb < inf.get(b_, 1e9):
+                        inf[b_] = tb
+                        todo.append(b_)
+        self.inf = inf
+        self.parent = {}
+        for b_, tb in inf.items():
+            for e in self.edges:
+                if b_ in e:
+                    a_ = e[0] + e[1] - b_
+                    if inf.get(a_, 1e9) < tb and (b_ not in self.parent or inf[a_] > inf[self.parent[b_]]):
+                        self.parent[b_] = a_
+        self.cycle = max(inf.values()) + 5
+
+    def center(self, n):
+        return n["r"], n["c"]
+
+    def status(self, t):
+        T = t % self.cycle
+        return f"INFECTED {sum(1 for v in self.inf.values() if v <= T)}/{len(self.nodes)}"
+
+    def draw(self, t, dt):
+        s = self.s
+        T = t % self.cycle
+        for a, b in self.edges:
+            (r0, c0), (r1, c1) = self.center(self.nodes[a]), self.center(self.nodes[b])
+            both = self.inf.get(a, 1e9) <= T and self.inf.get(b, 1e9) <= T
+            g = path_glyph(r1 - r0, c1 - c0).replace("━", "─").replace("┃", "│")
+            for r, c in line_cells(r0, c0, r1, c1):
+                if not self.inside[r, c]:
+                    s.put(r, c, g, shade(GREEN, 0.6) if both else shade(DIM, 0.35), 0.25 if both else 0.05)
+        # packets travelling down the infection tree
+        for b, a in self.parent.items():
+            ta, tb = self.inf[a], self.inf[b]
+            if ta <= T < tb:
+                (r0, c0), (r1, c1) = self.center(self.nodes[a]), self.center(self.nodes[b])
+                u = min(1.0, (T - ta) / min(1.2, tb - ta))
+                for k in range(3):
+                    uu = u - k * 0.04
+                    if uu >= 0:
+                        s.put(round(r0 + (r1 - r0) * uu), round(c0 + (c1 - c0) * uu), "◆" if k == 0 else "•",
+                              WHITE if k == 0 else BGREEN, 0.9)
+        for k, n in enumerate(self.nodes):
+            ti = self.inf.get(k, 1e9)
+            r, c = n["r"], n["c"]
+            if k == self.start:
+                col = ORANGE
+            elif ti <= T:
+                col = GREEN
+            elif n["fw"]:
+                col = RED
+            else:
+                col = shade(DIM, 0.7)
+            s.blit(n["out"], 0, 0, col, cov=0.3)
+            s.text(r, c - 4, n["label"].center(9), col if ti > T or n["fw"] else BGREEN, cov=0.4)
+            if n["fw"] and ti - 3 <= T < ti:
+                s.bar(r + 1, c - 4, 9, (T - ti + 3) / 3, ORANGE)
+            elif n["fw"] and ti <= T:
+                s.text(r + 1, c - 4, "BYPASSED".center(9), GREEN)
+            elif ti <= T and ti > 0.6 and T - ti < 0.6:
+                s.text(r, c - 4, "".join(self.data() for _ in range(9)), BGREEN, cov=0.8)
+
+
+class Cipher(Scene):
+    name = "cipher"
+    title = "KEYSPACE 2^128 // BRUTE FORCE"
+
+    def setup(self):
+        self.new_key(0.0)
+        self.wall = []
+
+    def new_key(self, t):
+        self.key = "".join(self.rng.choice(HEX) for _ in range(12))
+        self.locks = sorted(self.rng.uniform(1.5, 10) for _ in range(12))
+        self.order = list(range(12))
+        self.rng.shuffle(self.order)
+        self.t0 = t
+
+    def status(self, t):
+        return f"RIG 48x GPU  {38 + 4 * math.sin(t):.1f} TH/s"
+
+    def draw(self, t, dt):
+        s, R, C, a = self.s, self.R, self.C, self.asp
+        T = t - self.t0
+        if T > 15:
+            self.new_key(t)
+            T = 0
+        # wall of tried keys
+        w = (C - 6) // 37
+        if len(self.wall) < R or self.rng.random() < 0.8:
+            self.wall.append("  ".join("".join(self.rng.choice(HEX) for _ in range(32)) for _ in range(w)))
+            self.wall = self.wall[-(R - 4):]
+        for k, line in enumerate(self.wall):
+            s.text(3 + k, 3, line[: C - 6], shade(GREEN, 0.12 + 0.1 * k / R), cov=0.03)
+        locked = {self.order[i] for i, lt in enumerate(self.locks) if T >= lt}
+        groups = [self.key[i:i + 4] for i in (0, 4, 8)]
+        disp = " ".join(groups)
+        k = fit_text(disp, C * 0.82, R * 0.32, a, 4)
+        h, wc = text_cells(disp, k, a)
+        r0, c0 = (R - h) // 2 - 2, (C - wc) // 2
+        s.box(r0 - 3, c0 - 5, r0 + h + 2, c0 + wc + 4, shade(GREEN, 0.7), "KEY // VAULT R&D-07", GREEN)
+        lock_s, spin_s = [], []
+        idx = 0
+        for ch in disp:
+            if ch == " ":
+                lock_s.append(" ")
+                spin_s.append(" ")
+                continue
+            if idx in locked:
+                lock_s.append(ch)
+                spin_s.append(" ")
+            else:
+                lock_s.append(" ")
+                spin_s.append(self.rng.choice(HEX))
+            idx += 1
+        s.blit(text_q("".join(spin_s), k, a), r0, c0, shade(ORANGE, 0.75))
+        s.blit(text_q("".join(lock_s), k, a), r0, c0, BGREEN, data=0.06, dcol=GREEN, rng=self.nr)
+        n = len(locked)
+        s.text(r0 + h + 4, c0 - 4, "KEYSPACE", DIM)
+        s.bar(r0 + h + 4, c0 + 6, wc - 20, n / 12, GREEN if n == 12 else ORANGE)
+        s.text(r0 + h + 4, c0 + wc - 12, f"{n:2d}/12 LOCKED", GREEN if n == 12 else ORANGE)
+        s.text(r0 + h + 6, c0 - 4, f"TRIED 2^{60 + T * 2.7:.1f}", DIM)
+        if n == 12:
+            msg = "KEY FOUND // VAULT DECRYPTED"
+            s.tag(r0 + h + 6, (C - len(msg)) // 2 + 8, msg, GREEN)
+
+
+class Intercept(Scene):
+    name = "intercept"
+    title = "SIGINT // UHF BAND SCAN"
+    LINES = ["> dispatch, unit 4. convoy leaves dock 9 at 0300.", "> copy. route via the old maglev yard.",
+             "> gate b code is 7-7-1-9. rotate after.", "> keep it off the corp net. they listen.",
+             "> nobody listens on this band.", "> ..."]
+
+    def setup(self):
+        R, C = self.R, self.C
+        self.wr0, self.wr1 = 7, R - 7
+        self.wc0, self.wc1 = 3, int(C * 0.62)
+        ph, pw = 2 * (self.wr1 - self.wr0), self.wc1 - self.wc0
+        self.buf = np.zeros((ph, pw))
+        self.carriers = [(self.rng.uniform(0, pw), self.rng.uniform(0.3, 0.8), self.rng.uniform(-0.3, 0.3))
+                         for _ in range(6)]
+        self.f0 = int(pw * self.rng.uniform(0.55, 0.8))
+        self.xs = np.arange(pw)
+        self.t0 = 0.0
+
+    def freq(self, x):
+        return 446.0 + x * 0.00625
+
+    def status(self, t):
+        return "SDR-7  GAIN 38dB  SQL -112dBm"
+
+    def draw(self, t, dt):
+        s, R, C = self.s, self.R, self.C
+        T = t - self.t0
+        if T > 26:
+            self.t0, T = t, 0
+            self.f0 = int(len(self.xs) * self.rng.uniform(0.5, 0.85))
+        lock = T > 4.0
+        row = self.nr.random(len(self.xs)) * 0.18
+        for i, (f, st, dr) in enumerate(self.carriers):
+            f = (f + dr * t) % len(self.xs)
+            row += st * np.exp(-((self.xs - f) / 0.9) ** 2)
+        burst = (int(t * 5) % 7) in (0, 1, 3, 4)
+        row += (0.95 if burst else 0.25) * np.exp(-((self.xs - self.f0) / 1.4) ** 2)
+        self.buf = np.roll(self.buf, 1, axis=0)
+        self.buf[0] = row
+        i = np.clip(self.buf, 0, 1.2)[..., None]
+        img = BG + (GREEN - BG) * np.clip(i * 1.4, 0, 1) + (BGREEN - GREEN) * np.clip(i - 0.7, 0, 1)
+        if lock:
+            band = np.abs(self.xs - self.f0) <= 2
+            img[:, band] = BG + (ORANGE - BG) * np.clip(i[:, band] * 1.4, 0, 1)
+        s.pix[2 * self.wr0:2 * self.wr1, self.wc0:self.wc1] = img
+        s.box(self.wr0 - 4, self.wc0 - 1, self.wr1, self.wc1, shade(GREEN, 0.6), "WATERFALL", GREEN, fill=False)
+        spec = self.buf[:4].mean(0)
+        for x in range(len(self.xs)):
+            v = min(7, int(spec[x] * 7.99))
+            col = ORANGE if lock and abs(x - self.f0) <= 2 else shade(GREEN, 0.4 + 0.5 * spec[x])
+            s.put(self.wr0 - 2, self.wc0 + x, SPARK[v], col, 0.4)
+        for x in range(0, len(self.xs), 16):
+            s.text(self.wr1 + 1, self.wc0 + x, f"{self.freq(x):.2f}", DIM)
+        mx = self.f0 if lock else int((T / 4.0) * len(self.xs)) % len(self.xs)
+        s.put(self.wr0 - 3, self.wc0 + mx, "▼", BORANGE, 0.9)
+        if lock:
+            s.tag(self.wr0 - 3, min(self.wc1 - 22, self.wc0 + mx + 2), f"LOCK {self.freq(self.f0):.4f} MHz", ORANGE)
+        # decoded panel
+        x0, x1 = self.wc1 + 3, C - 3
+        s.box(self.wr0 - 4, x0, R - 6, x1, shade(GREEN, 0.7), "DECODED // VOICE > TEXT", GREEN)
+        if lock:
+            chars = int((T - 4.5) * 28)
+            r = self.wr0 - 2
+            for line in self.LINES:
+                if chars <= 0:
+                    break
+                shown = line[:chars]
+                chars -= len(line) + 10
+                width = x1 - x0 - 4
+                for k in range(0, max(1, len(shown)), width):
+                    s.text(r, x0 + 2, shown[k:k + width], BGREEN if "code" in line else GREEN)
+                    r += 1
+                r += 1
+        else:
+            s.text(self.wr0 - 2, x0 + 2, "scanning" + "." * (int(t * 3) % 4), DIM)
+
+
+class Drones(Scene):
+    name = "drones"
+    title = "SECTOR 9 // AERIAL PATROL"
+
+    def setup(self):
+        R, C, a = self.R, self.C, self.asp
+        bw, bh = 12, 4
+        self.srows = list(range(3, R - 4, bh + 1))
+        self.scols = list(range(3, C - 3, bw + 2))
+        P = 2 * R
+        img = np.repeat(np.repeat(BG[None, None] * 0.72, P, 0), C, 1)
+        for r0 in self.srows:
+            for c0 in self.scols:
+                r1, c1 = min(R - 4, r0 + bh + 1), min(C - 3, c0 + bw + 2)
+                if r1 - r0 > 2 and c1 - c0 > 3:
+                    img[2 * (r0 + 1):2 * r1, c0 + 1:c1 - 1] = mix(BG, GREEN, self.rng.uniform(0.06, 0.13))
+                    for _ in range(3):
+                        y = self.rng.randrange(2 * (r0 + 1), 2 * r1)
+                        x = self.rng.randrange(c0 + 1, c1 - 1)
+                        img[y:y + 2, x:x + 3] = mix(BG, GREEN, 0.2)
+        self.map = img
+        self.drones = []
+        for k in range(5):
+            i, i2 = sorted(self.rng.sample(range(len(self.srows)), 2))
+            j, j2 = sorted(self.rng.sample(range(len(self.scols)), 2))
+            pts = [(self.srows[i], self.scols[j]), (self.srows[i], self.scols[j2]),
+                   (self.srows[i2], self.scols[j2]), (self.srows[i2], self.scols[j])]
+            loop = []
+            for p, q in zip(pts, pts[1:] + pts[:1]):
+                loop += line_cells(*p, *q)[:-1]
+            self.drones.append(dict(loop=loop, u=self.rng.uniform(0, len(loop)), v=self.rng.uniform(4, 7),
+                                    sweep=self.rng.uniform(0, 6)))
+        ra = self.srows[-2]
+        cb = self.scols[len(self.scols) // 2]
+        rb = self.srows[1]
+        self.route = line_cells(ra, 1, ra, cb)[:-1] + line_cells(ra, cb, rb, cb)[:-1] + line_cells(rb, cb, rb, C - 2)
+        rr, cc = np.mgrid[0:R, 0:C]
+        self.rr, self.cc = rr + 0.5, cc + 0.5
+        self.pos = 0.0
+        self.done_t = None
+
+    def status(self, t):
+        return "DRONES 5  DETECTION 0%  " + ("HOLD" if getattr(self, "hold", False) else "MOVING")
+
+    def draw(self, t, dt):
+        s, R, C, a = self.s, self.R, self.C, self.asp
+        s.pix[:] = self.map
+        cone = np.zeros((R, C), bool)
+        heads = []
+        for k, d in enumerate(self.drones):
+            d["u"] = (d["u"] + d["v"] * dt) % len(d["loop"])
+            i = int(d["u"])
+            r, c = d["loop"][i]
+            nr, nc = d["loop"][(i + 3) % len(d["loop"])]
+            head = math.atan2(-(nr - r) * a, nc - c) + 0.6 * math.sin(t * 1.3 + d["sweep"])
+            dx, dy = self.cc - (c + 0.5), -(self.rr - (r + 0.5)) * a
+            dist = np.hypot(dx, dy)
+            ang = np.abs((np.arctan2(dy, dx) - head + math.pi) % (2 * math.pi) - math.pi)
+            cone |= (dist < 16) & (ang < 0.42)
+            heads.append((r, c, k))
+        tint = np.repeat(cone, 2, axis=0)
+        s.pix[tint] = s.pix[tint] * 0.6 + RED * 0.25
+        # the runner
+        n = len(self.route)
+        ahead = [self.route[min(n - 1, int(self.pos) + j)] for j in range(1, 4)]
+        self.hold = any(cone[r, c] for r, c in ahead if 0 <= r < R and 0 <= c < C)
+        if self.done_t is None:
+            if not self.hold:
+                self.pos = min(n - 1, self.pos + 9 * dt)
+            if self.pos >= n - 1:
+                self.done_t = t
+        elif t - self.done_t > 4:
+            self.pos, self.done_t = 0.0, None
+        p = int(self.pos)
+        for i, (r, c) in enumerate(self.route):
+            nr, nc = self.route[min(n - 1, i + 1)]
+            if i < p:
+                s.put(r, c, path_glyph(nr - r, nc - c) if (nr, nc) != (r, c) else "━", GREEN, 0.45)
+            elif i % 2 == 0:
+                s.put(r, c, "╌" if nr == r else "╎", shade(GREEN, 0.35), 0.05)
+        r, c = self.route[p]
+        s.put(r, c, "█", BGREEN if not self.hold else BORANGE, 1.0)
+        s.tag(r - 2, c - 3, "HOLD" if self.hold else HANDLE, ORANGE if self.hold else GREEN)
+        for r, c, k in heads:
+            s.put(r, c, "◆", BRED, 1.0)
+            s.text(r - 1, c + 1, f"D-0{k + 1}", RED)
+        if self.done_t is not None:
+            msg = "EXTRACTED // NO CONTACT"
+            s.tag(R - 3, (C - len(msg)) // 2, msg, GREEN)
+
+
+class Heap(Scene):
+    name = "heap"
+    title = "PID 4471 // HEAP 0x7f3a0000"
+    CYCLE = 20.0
+
+    def setup(self):
+        R, C = self.R, self.C
+        self.r0, self.r1 = 5, R - 5
+        self.gw = int(C * 0.64)
+        self.W = (self.gw - 16) // 3
+        self.rows = self.r1 - self.r0
+        N = self.W * self.rows
+        kind = np.zeros(N, int)       # 0 free, 1 allocated, 2 chunk header
+        i = 0
+        while i < N:
+            n = self.rng.randint(3, 24)
+            kind[i] = 2
+            kind[i + 1:i + n] = 1 if self.rng.random() < 0.7 else 0
+            i += n
+        self.b0 = self.W * 4 + 3
+        self.ret = self.b0 + self.W * 9
+        self.canary = self.ret - 2
+        kind[self.b0 - 1] = 2
+        kind[self.b0:self.canary] = 1
+        self.kind = kind
+        self.vals = [f"{self.rng.randrange(256):02x}" for _ in range(N)]
+
+    def status(self, t):
+        return "ASLR on  NX on  CANARY on"
+
+    def draw(self, t, dt):
+        s, R, C = self.s, self.R, self.C
+        T = t % self.CYCLE
+        p = self.b0 + int(max(0.0, T - 1.0) * (self.ret + 1 - self.b0) / 6.0)
+        p = min(p, self.ret + 1)
+        smashed, owned = p > self.canary, p > self.ret
+        for row in range(self.rows):
+            r = self.r0 + row
+            s.text(r, 3, f"0x7f3a{row * self.W * 8:04x}", DIM if row % 4 else shade(GREEN, 0.6))
+            for k in range(self.W):
+                i = row * self.W + k
+                c = 16 + k * 3
+                if self.b0 <= i < p:
+                    if i == self.canary:
+                        txt, col = "!!", BRED if int(t * 6) % 2 else RED
+                    else:
+                        txt, col = "41", BGREEN if i == self.ret else GREEN
+                    if p - i < 4 and p <= self.ret:
+                        col = BORANGE
+                elif i == self.canary:
+                    txt, col = "ca", ORANGE
+                elif i == self.ret:
+                    txt, col = "7f", RED
+                elif self.kind[i] == 2:
+                    txt, col = "▐▌", shade(DIM, 0.6)
+                elif self.kind[i] == 1:
+                    txt, col = self.vals[i], shade(GREEN, 0.3) if self.b0 <= i < self.canary else shade(DIM, 0.45)
+                else:
+                    txt, col = "··", MUTED
+                s.text(r, c, txt, col, cov=0.5 if col is GREEN or col is BGREEN or col is BORANGE else 0.08)
+        br, bc = self.r0 + self.b0 // self.W, 16 + (self.b0 % self.W) * 3
+        s.tag(br - 1, bc, "char buf[512]", GREEN)
+        cr, cc = self.r0 + self.canary // self.W, 16 + (self.canary % self.W) * 3
+        s.tag(cr + 1, cc - 2, "CANARY", ORANGE)
+        rr, rc = self.r0 + self.ret // self.W, 16 + (self.ret % self.W) * 3
+        s.tag(rr + 1, rc + 6, "RET ADDR", RED)
+        # registers + shell
+        x0, x1 = self.gw + 2, C - 3
+        s.box(self.r0, x0, self.r0 + 8, x1, shade(GREEN, 0.7), "REGISTERS", GREEN)
+        rip = "0x4141414141414141" if owned and T < 8 else "0x00007f3a00dead00" if owned else "0x00007f3a0040113c"
+        for k, (nm, v, col) in enumerate((("RIP", rip, BGREEN if owned else FG), ("RSP", "0x00007ffd3c19e8a0", FG),
+                                          ("RBP", "0x4141414141414141" if p > self.canary + 1 else "0x00007ffd3c19e9b0", FG),
+                                          ("RAX", f"0x{int(T * 1e6) & 0xffffffff:016x}", DIM))):
+            s.text(self.r0 + 2 + k, x0 + 2, f"{nm}  {v}", col)
+        s.box(self.r0 + 10, x0, self.r1, x1, shade(GREEN, 0.7), "CONSOLE", GREEN)
+        lines = [("$ ./overflow --pid 4471 --len 4096", GREEN)]
+        if T > 1:
+            lines.append(("[*] spraying 0x41 into heap ...", DIM))
+        if smashed:
+            lines.append(("[!] stack canary 0xca5e1100 smashed", RED))
+        if owned:
+            lines.append(("[+] ret -> shellcode @ 0x7f3a00dead00", GREEN))
+        if T > 8.5:
+            lines += [("# id", BGREEN), ("uid=0(root) gid=0(root)", BGREEN)]
+        for k, (ln, col) in enumerate(lines):
+            s.text(self.r0 + 12 + k, x0 + 2, ln[: x1 - x0 - 3], col)
+        if T > 8.5:
+            s.tag(self.r1 - 2, x0 + 2, "SHELL SPAWNED", GREEN)
+
+
+# ------------------------------------------------------------------ registry / main loop
+ANIMATED = [Rain, Skyline, Intrusion, Globe, Cyberware, Chip, Servers, Cameras,
+            Blackout, Worm, Cipher, Intercept, Drones, Heap]
+BY_NAME = {c.name: c for c in ANIMATED + [Wordmark]}
+
+TTFX_EFFECTS = {
+    "01": ("print", []), "02": ("decrypt", ["--ciphertext-colors", "4cc26a", "f0524a"]),
+    "03": ("binarypath", ["--binary-colors", "4cc26a", "2e7a44"]),
+    "04": ("matrix", ["--rain-color-gradient", "4cc26a", "1f5a33", "--highlight-color", "82dd97"]),
+    "05": ("waves", ["--wave-gradient-stops", "f0524a", "ff8c1a", "4cc26a"]),
+    "06": ("vhstape", ["--glitch-line-colors", "f0524a", "ff8c1a"]),
+}
+
+
+def play_ttfx(out, path, effect, extra):
+    out.write("\x1b[0m\x1b[2J\x1b[H")
+    out.flush()
+    with open(path) as f:
+        text = f.read().replace("{user}", HANDLE)
+    tmp = tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False,
+                                      dir=os.environ.get("XDG_RUNTIME_DIR") or None)
+    tmp.write(text)
+    tmp.close()
+    path = tmp.name
+    cmd = ["ttfx", "-i", path, "--frame-rate", "120", "--canvas-width", "0", "--canvas-height", "0",
+           "--anchor-canvas", "c", "--anchor-text", "c", "--no-eol", "--no-restore-cursor",
+           "--terminal-background-color", "1a1d20", effect,
+           "--final-gradient-stops", "4cc26a", "f0524a", "ff8c1a", *extra]
+    p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL)
+    try:
+        while p.poll() is None:
+            if input_pending(0.05):
+                raise Quit
+        end = time.monotonic() + 4
+        while time.monotonic() < end:
+            if input_pending(0.05):
+                raise Quit
+    finally:
+        if p.poll() is None:
+            p.kill()
+        os.unlink(path)
+    out.write("\x1b[0m\x1b[2J\x1b[H")
+    out.flush()
+
+
+def text_scenes():
+    d = os.path.join(THEME_DIR, "branding", "scenes")
+    try:
+        return sorted(os.path.join(d, f) for f in os.listdir(d) if f.endswith(".txt"))
+    except OSError:
+        return []
+
+
+def term_size():
+    try:
+        buf = fcntl.ioctl(sys.stdout.fileno(), termios.TIOCGWINSZ, b"\0" * 8)
+        rows, cols, xp, yp = struct.unpack("HHHH", buf)
+        asp = (yp / rows) / (xp / cols) if xp and yp else 2.1
+        return cols, rows, asp
+    except OSError:
+        return 160, 50, 2.1
+
+
+def transition(s, out, seconds=0.6):
+    """Glitch out of the current frame: torn rows and data noise."""
+    end = time.monotonic() + seconds
+    rng = np.random.default_rng()
+    while time.monotonic() < end:
+        k = 1 - (end - time.monotonic()) / seconds
+        for r in rng.choice(s.R, max(1, s.R // 3), replace=False):
+            sh = int(rng.integers(-12, 13))
+            for a in (s.ch, s.fg, s.cov):
+                a[r] = np.roll(a[r], sh, axis=0)
+            s.pix[2 * r:2 * r + 2] = np.roll(s.pix[2 * r:2 * r + 2], sh, axis=1)
+        noise = rng.random((s.R, s.C)) < 0.08 + 0.3 * k
+        n = int(noise.sum())
+        s.ch[noise] = DATA[rng.integers(0, len(DATA), n)]
+        s.fg[noise] = np.array([RED, GREEN, ORANGE])[rng.integers(0, 3, n)]
+        s.cov[noise] = 0.4
+        fade = rng.random((s.R, s.C)) < k * 0.5
+        s.ch[fade] = " "
+        s.cov[fade] = 0
+        s.pix = BG + (s.pix - BG) * (1 - k * 0.3)
+        s.flush(out)
+        if input_pending(1 / FPS):
+            raise Quit
+
+
+def run_scene(s, out, cls, seconds):
+    sc = cls(s)
+    start = last = time.monotonic()
+    while True:
+        now = time.monotonic()
+        t = now - start
+        if t >= seconds:
+            return
+        sc.frame(t, min(0.1, now - last))
+        last = now
+        s.flush(out)
+        delay = 1 / FPS - (time.monotonic() - now)
+        if input_pending(max(0.0, delay)):
+            raise Quit
+
+
+def playlist(only=None):
+    last = None
+    since_mark = 0           # open on an animated scene; the wordmark comes every 3-4 scenes
+    texts = text_scenes() if subprocess.run(["which", "ttfx"], capture_output=True).returncode == 0 else []
+    while True:
+        if only:
+            yield ("anim", BY_NAME[only])
+            continue
+        if since_mark >= random.randint(3, 4):
+            since_mark = 0
+            yield ("anim", Wordmark)
+            continue
+        pool = [("anim", c) for c in ANIMATED] * 2 + [("text", p) for p in texts]
+        choice = random.choice([p for p in pool if p != last])
+        last = choice
+        since_mark += 1
+        yield choice
+
+
+def wake_others():
+    """Close the player on every other monitor (their kitty windows)."""
+    # kitty rewrites --class to --app-id; brackets keep the pattern from matching pkill itself
+    pattern = "[-]-(class|app-id)=" + WINDOW_CLASS.replace(".", "[.]")
+    subprocess.run(["pkill", "-f", "--", pattern], stderr=subprocess.DEVNULL)
+
+
+def arg(args, name, default=None):
+    return args[args.index(name) + 1] if name in args else default
+
+
+def dump(args):
+    """Headless: render a scene at given times into an .npz (for previews and tests)."""
+    global DUMP
+    DUMP = True
+    cols, rows = map(int, arg(args, "--size", "170x52").split("x"))
+    asp = float(arg(args, "--asp", "2.1"))
+    times = [float(x) for x in arg(args, "--at", "3").split(",")]
+    seed = int(arg(args, "--seed", "7"))
+    random.seed(seed)
+    s = Screen(cols, rows, asp)
+    sc = BY_NAME[arg(args, "--scene", "wordmark")](s, seed=seed)
+    res, t, dt = {}, 0.0, 1 / FPS
+    t0 = time.monotonic()
+    nframes = 0
+    for i, at in enumerate(times):
+        while t < at:
+            sc.frame(t, dt)
+            t += dt
+            nframes += 1
+        och, ofg, obg = s.compose()
+        res[f"ch{i}"], res[f"fg{i}"], res[f"bg{i}"] = och, ofg, obg
+    np.savez_compressed(arg(args, "--dump"), **res)
+    print(f"{nframes} frames, {(time.monotonic() - t0) / max(1, nframes) * 1000:.1f} ms/frame (draw only)")
+
+
+def main():
+    args = sys.argv[1:]
+    if "--list" in args:
+        print("\n".join(sorted(BY_NAME)))
+        return
+    if "--dump" in args:
+        return dump(args)
+    only = arg(args, "--scene", os.environ.get("NETRUNNER_SCENE"))
+    fixed = arg(args, "--seconds", os.environ.get("NETRUNNER_SCENE_SECONDS"))
+    fixed = float(fixed) if fixed else None
+
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd) if os.isatty(fd) else None
+    out = sys.stdout
+    state = {"resized": False}
+
+    def bail(*_):
+        raise Quit
+
+    signal.signal(signal.SIGTERM, bail)
+    signal.signal(signal.SIGHUP, bail)
+    signal.signal(signal.SIGWINCH, lambda *_: state.__setitem__("resized", True))
+    try:
+        if old:
+            tty.setraw(fd)
+        # background, hide cursor, alt screen, report all mouse motion (SGR)
+        out.write("\x1b]11;#1a1d20\x07\x1b[?1049h\x1b[?25l\x1b[?1003h\x1b[?1006h\x1b[2J")
+        out.flush()
+        time.sleep(0.3)
+        while input_pending(0):      # drop whatever arrived while the window opened
+            pass
+        s = Screen(*term_size())
+        for kind, what in playlist(only):
+            if state["resized"]:
+                state["resized"] = False
+                s = Screen(*term_size())
+            if kind == "anim":
+                run_scene(s, out, what, fixed or random.uniform(20, 40))
+            else:
+                name = os.path.basename(what)[:2]
+                effect, extra = TTFX_EFFECTS.get(name, ("decrypt", []))
+                play_ttfx(out, what, effect, extra)
+                s.prev = None
+            if not only:
+                transition(s, out)
+    except (Quit, KeyboardInterrupt):
+        pass
+    finally:
+        out.write("\x1b[?1003l\x1b[?1006l\x1b[?25h\x1b[?1049l\x1b[0m")
+        out.flush()
+        if old:
+            termios.tcsetattr(fd, termios.TCSADRAIN, old)
+        if os.environ.get("NETRUNNER_SCREENSAVER_WINDOW"):
+            wake_others()
+
+
+if __name__ == "__main__":
+    main()
