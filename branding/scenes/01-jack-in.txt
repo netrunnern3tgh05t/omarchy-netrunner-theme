@@ -9,8 +9,8 @@
   > deck  HEX-7 // OVERCLOCKED // COLD-CHAINED . [ LIVE ]
   > proxy chain  7 hops  (lagos > oslo > orbit)  [  OK  ]
 
-  LOGIN   : n3tgh05t
+  LOGIN   : {user}
   PASSKEY : ████████████████
 
-  WELCOME BACK, n3tgh05t.  NO ONE SAW YOU COME IN.
+  WELCOME BACK, {user}.  NO ONE SAW YOU COME IN.
   JACKING IN ...

@@ -5,9 +5,10 @@
 # The theme itself installs the normal way:
 #   omarchy theme install https://github.com/netrunnern3tgh05t/omarchy-netrunner-theme
 # This script adds the parts that live outside a theme directory:
-#   - the screensaver scene loop: an omarchy-screensaver shim in its own
+#   - the screensaver: an omarchy-launch-screensaver stand-in in its own
 #     directory, put ahead of Omarchy's bin on Hyprland's PATH by a small
-#     Hyprland module (~/.config/hypr/netrunner.lua)
+#     Hyprland module (~/.config/hypr/netrunner.lua); it plays the block-art
+#     scene loop in kitty overlay panels (needs python-numpy)
 #   - the theme-set hook that swaps the about/screensaver branding to NETRUNNER
 # Both only act while Netrunner is the current theme.
 #
@@ -20,7 +21,9 @@ set -euo pipefail
 
 repo=$(cd "$(dirname "$0")" && pwd)
 theme_dir="$HOME/.config/omarchy/themes/netrunner"
-shim="$HOME/.local/share/omarchy-netrunner/bin/omarchy-screensaver"
+bin_dir="$HOME/.local/share/omarchy-netrunner/bin"
+launcher="$bin_dir/omarchy-launch-screensaver"
+old_shim="$bin_dir/omarchy-screensaver" # v1 (Omarchy < 4.6) hooked the screensaver here
 hypr_module="$HOME/.config/hypr/netrunner.lua"
 hypr_config="$HOME/.config/hypr/hyprland.lua"
 hypr_line='pcall(require, "hypr.netrunner") -- omarchy-netrunner-theme'
@@ -46,9 +49,9 @@ do_uninstall() {
       mv "$hypr_config.tmp" "$hypr_config"
     echo "removed Netrunner line from $hypr_config"
   fi
-  rm -f "$hypr_module" "$shim"
-  rmdir -p "$(dirname "$shim")" 2>/dev/null || true
-  echo "removed $hypr_module and $shim"
+  rm -f "$hypr_module" "$launcher" "$old_shim"
+  rmdir -p "$bin_dir" 2>/dev/null || true
+  echo "removed $hypr_module and $launcher"
   reload_hyprland
 
   if [[ -f $hook ]]; then
@@ -66,9 +69,15 @@ do_install() {
   install -Dm755 "$repo/hooks/theme-set.d/netrunner-branding" "$hook"
   echo "installed $hook"
 
-  install -Dm755 "$repo/screensaver/omarchy-screensaver" "$shim"
+  if ! /usr/bin/python3 -c 'import numpy' 2>/dev/null; then
+    echo "The screensaver needs python-numpy; installing it."
+    omarchy-pkg-add python-numpy || echo "WARNING: python-numpy missing; Omarchy's stock screensaver will run instead." >&2
+  fi
+
+  rm -f "$old_shim"
+  install -Dm755 "$repo/screensaver/omarchy-launch-screensaver" "$launcher"
   install -Dm644 "$repo/screensaver/netrunner.lua" "$hypr_module"
-  echo "installed $shim and $hypr_module"
+  echo "installed $launcher and $hypr_module"
   if [[ -f $hypr_config ]] && ! grep -qF "$hypr_line" "$hypr_config"; then
     cp "$hypr_config" "$hypr_config.bak.$(date +%s)"
     printf '\n%s\n' "$hypr_line" >>"$hypr_config"

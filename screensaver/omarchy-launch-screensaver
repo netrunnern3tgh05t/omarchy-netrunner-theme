@@ -1,0 +1,70 @@
+#!/bin/bash
+
+# omarchy-netrunner-theme: stands in for Omarchy's omarchy-launch-screensaver.
+# Installed to ~/.local/share/omarchy-netrunner/bin, which ~/.config/hypr/netrunner.lua
+# puts first on Hyprland's PATH, so the idle service and the menu run this one.
+#
+# While Netrunner is the current theme it plays the block-art scene loop
+# (screensaver/netrunner-player) in a full-screen kitty overlay panel on every
+# monitor. With any other theme, or if kitty / python-numpy is missing, it hands
+# over to Omarchy's own screensaver untouched.
+#
+#   omarchy-launch-screensaver [force]
+
+stock="${OMARCHY_PATH:-/usr/share/omarchy}/bin/omarchy-launch-screensaver"
+theme_dir="${NETRUNNER_THEME_DIR:-$HOME/.config/omarchy/themes/netrunner}"
+player="$theme_dir/screensaver/netrunner-player"
+theme=$(cat "$HOME/.local/state/omarchy/current/theme.name" 2>/dev/null)
+
+if [[ $theme != netrunner || ! -f $player ]] || ! command -v kitten >/dev/null ||
+  ! /usr/bin/python3 -c 'import numpy' 2>/dev/null; then
+  exec "$stock" "$@"
+fi
+
+case ${1:-} in
+force | --force) ;;
+*) [[ -f $HOME/.local/state/omarchy/toggles/screensaver-off ]] && exit 0 ;;
+esac
+
+# One screensaver at a time (idle timer and menu can both fire).
+exec 9>"${XDG_RUNTIME_DIR:-/tmp}/netrunner-screensaver.lock"
+flock -n 9 || exit 0
+
+class="org.netrunner.screensaver"
+pids=()
+
+cursor() {
+  hyprctl eval "hl.config({ cursor = { invisible = $1 } })" &>/dev/null ||
+    hyprctl keyword cursor:invisible "$1" &>/dev/null || true
+}
+
+finish() {
+  trap '' INT TERM HUP
+  ((${#pids[@]})) && kill "${pids[@]}" 2>/dev/null
+  wait 2>/dev/null
+  cursor false
+  exit 0
+}
+trap finish INT TERM HUP
+
+cursor true
+
+# Size the font from each monitor's height so every screen gets roughly 52 rows,
+# the size the scenes are laid out for.
+while read -r name height scale; do
+  [[ -n $name ]] || continue
+  font=$(awk -v h="$height" -v s="$scale" 'BEGIN { printf "%.1f", (h / s) / 92 }')
+  NETRUNNER_SCREENSAVER_WINDOW=1 NETRUNNER_THEME_DIR="$theme_dir" \
+    kitten panel --edge=center --layer=overlay --focus-policy=exclusive \
+    --output-name="$name" --class="$class" \
+    -o font_size="$font" -o background=#1a1d20 -o background_opacity=1 \
+    -o window_padding_width=0 -o cursor_trail=0 -o confirm_os_window_close=0 \
+    /usr/bin/python3 "$player" &
+  pids+=($!)
+done < <(hyprctl monitors -j | jq -r '.[] | "\(.name) \(.height) \(.scale)"')
+
+# The player on each monitor exits on any key or mouse movement and closes the
+# others; wait until they are all gone.
+wait
+pids=()
+finish
