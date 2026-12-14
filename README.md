@@ -39,7 +39,8 @@ omarchy theme install https://github.com/netrunnern3tgh05t/omarchy-netrunner-the
 |---|---|
 | `colors.toml` | Palette; Omarchy generates terminal, bar, btop, nvim, VS Code, Chromium and Hyprland configs from it |
 | `backgrounds/` | 8 block-ASCII wallpapers at 2560×1600 (`1-netrunner` is the default) |
-| `extras/ultrawide/` | The same 8 at 3440×1440, kept out of the picker; see INSTALL.md to use them |
+| `extras/ultrawide/` | The same 8 at 3440×1440 (21:9), kept out of the picker; see INSTALL.md to use them |
+| `extras/superwide/` | The same 8 at 5120×1440 (32:9 super-ultrawide), also out of the picker |
 | `shell.lock.toml` | Lock screen colours: terminal-green text on a near-black card, red→green border |
 | `unlock.png` | Orange wordmark for the boot splash and login screen (Omarchy's lock screen has no logo) |
 | `branding/netrunner.txt` | Wordmark as half-block text (`about`, fastfetch) |
@@ -67,7 +68,8 @@ omarchy theme install https://github.com/netrunnern3tgh05t/omarchy-netrunner-the
 tools/wordmark.py txt > branding/netrunner.txt
 tools/wordmark.py svg --cell 8 --fill '#ff8c1a' | magick -background none - -gravity center -extent 800x188 PNG32:unlock.png
 tools/ascii-wallpaper.py all --out backgrounds                    # needs uv; 2560x1600
-tools/ascii-wallpaper.py all --size 3440x1440   # ultrawide, into extras/ultrawide/
+tools/ascii-wallpaper.py all --size 3440x1440   # 21:9, into extras/ultrawide/
+tools/ascii-wallpaper.py all --size 5120x1440   # 32:9, into extras/superwide/
 ```
 
 ### The screensaver

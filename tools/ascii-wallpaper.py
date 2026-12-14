@@ -981,15 +981,22 @@ def main():
     which = args[0]
     opts = dict(zip(args[1::2], args[2::2]))
     size = tuple(int(v) for v in opts.get("--size", "2560x1600").split("x"))
-    # Ultrawide renders live outside backgrounds/ so the wallpaper picker
-    # doesn't list every scene twice; INSTALL.md says how to swap them in.
-    wide = size[0] / size[1] > 2
-    out = opts.get("--out", os.path.normpath(os.path.join(HERE, "..", "extras", "ultrawide") if wide
-                                             else os.path.join(HERE, "..", "backgrounds")))
+    # Wide renders live outside backgrounds/ so the wallpaper picker doesn't
+    # list every scene twice; INSTALL.md says how to swap them in.
+    #   ratio <= 2      -> backgrounds/        (16:10 default set)
+    #   2 < ratio < 3   -> extras/ultrawide/   uw-*  (21:9, e.g. 3440x1440)
+    #   ratio >= 3      -> extras/superwide/   sw-*  (32:9, e.g. 5120x1440)
+    ratio = size[0] / size[1]
+    if ratio >= 3:
+        folder, prefix = os.path.join("extras", "superwide"), "sw-"
+    elif ratio > 2:
+        folder, prefix = os.path.join("extras", "ultrawide"), "uw-"
+    else:
+        folder, prefix = "backgrounds", ""
+    out = opts.get("--out", os.path.normpath(os.path.join(HERE, "..", folder)))
     seed = int(opts.get("--seed", 77))
     os.makedirs(out, exist_ok=True)
     names = list(SCENES) if which == "all" else [which]
-    prefix = "uw-" if wide else ""
     for n in names:
         img = build(n, size, seed)
         path = os.path.join(out, f"{prefix}{FILES[n]}.png")
