@@ -1,0 +1,9 @@
+[Unit]
+Description=Keep the Netrunner shutdown picture in place (omarchy-netrunner-theme)
+
+[Path]
+PathChanged=/var/lib/omarchy/login/shutdown.png
+Unit=netrunner-shutdown-icon.service
+
+[Install]
+WantedBy=multi-user.target

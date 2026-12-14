@@ -16,15 +16,16 @@ troubleshooting: [INSTALL.md](INSTALL.md).** Quick version:
 ```bash
 git clone https://github.com/netrunnern3tgh05t/omarchy-netrunner-theme ~/Work/omarchy-netrunner-theme
 ~/Work/omarchy-netrunner-theme/install.sh                        # theme + screensaver + branding
-~/Work/omarchy-netrunner-theme/extras/apply-boot-screens.sh      # optional: boot splash + login screen (sudo)
+~/Work/omarchy-netrunner-theme/extras/apply-boot-screens.sh      # optional: boot splash, login, shutdown (sudo)
 ```
 
 `install.sh` installs the theme (via `omarchy theme install`) and switches to it,
 then adds the screensaver and the NETRUNNER branding for `about`, fastfetch
 and the screensaver text. Those follow the theme: switch to another theme and you
 get Omarchy's stock screensaver and your previous branding back. The boot splash
-and login screen are system-wide; `apply-boot-screens.sh --reset` restores
-Omarchy's.
+(jack-in log, decrypting wordmark, `> DECRYPT KEY:` prompt), login screen and
+`// JACKING OUT` shutdown picture are system-wide; `apply-boot-screens.sh --preview`
+plays the splash on the desktop and `--reset` restores Omarchy's.
 
 Theme only (colours, wallpapers, icons, lock-field colours, no extras):
 
@@ -37,15 +38,18 @@ omarchy theme install https://github.com/netrunnern3tgh05t/omarchy-netrunner-the
 | Path | What |
 |---|---|
 | `colors.toml` | Palette; Omarchy generates terminal, bar, btop, nvim, VS Code, Chromium and Hyprland configs from it |
-| `backgrounds/` | 8 block-ASCII wallpapers at 2560×1600, plus `uw-` versions at 3440×1440 for ultrawides (`1-netrunner` is the default) |
+| `backgrounds/` | 8 block-ASCII wallpapers at 2560×1600 (`1-netrunner` is the default) |
+| `extras/ultrawide/` | The same 8 at 3440×1440, kept out of the picker; see INSTALL.md to use them |
+| `shell.lock.toml` | Lock screen colours: terminal-green text on a near-black card, red→green border |
 | `unlock.png` | Orange wordmark for the boot splash and login screen (Omarchy's lock screen has no logo) |
 | `branding/netrunner.txt` | Wordmark as half-block text (`about`, fastfetch) |
 | `branding/scenes/` | Text scenes the screensaver mixes in (played with `ttfx`): jack-in, ICE breach, daemon upload, manifesto, greetz, trace |
 | `screensaver/` | The block-art player (`netrunner-player`), the `omarchy-launch-screensaver` stand-in and the Hyprland PATH module |
 | `hooks/theme-set.d/` | Swaps branding on theme change |
-| `extras/` | Plymouth/SDDM script |
+| `extras/` | Boot splash / login / shutdown overlay for Omarchy 4.6+ (`apply-boot-screens.sh`, `splash/`) |
 | `INSTALL.md` | Full install guide |
-| `tools/` | Generators for the wordmark and the wallpapers |
+| `screensaver/quickshell` | Shows Netrunner's login startup cover (wordmark + JACKING IN bar) in place of Omarchy's; every other call passes through |
+| `tools/` | Generators for the wordmark, the wallpapers and the shutdown picture |
 
 ### Palette
 
@@ -63,7 +67,7 @@ omarchy theme install https://github.com/netrunnern3tgh05t/omarchy-netrunner-the
 tools/wordmark.py txt > branding/netrunner.txt
 tools/wordmark.py svg --cell 8 --fill '#ff8c1a' | magick -background none - -gravity center -extent 800x188 PNG32:unlock.png
 tools/ascii-wallpaper.py all --out backgrounds                    # needs uv; 2560x1600
-tools/ascii-wallpaper.py all --out backgrounds --size 3440x1440   # ultrawide; rename to uw-*
+tools/ascii-wallpaper.py all --size 3440x1440   # ultrawide, into extras/ultrawide/
 ```
 
 ### The screensaver

@@ -1,0 +1,24 @@
+#!/bin/bash
+# omarchy-netrunner-theme: the login screen with Netrunner's logo and prompt.
+# greetd runs this in place of Omarchy's default/splash/greeter (see
+# extras/apply-boot-screens.sh). It puts Omarchy's current login-screen files
+# together with Netrunner's two overlays in the greeter's runtime directory and
+# runs Omarchy's greeter on them. If Omarchy's Splash.qml or Logo.qml changed
+# since the overlay was made, it runs Omarchy's greeter untouched.
+
+up=/usr/share/omarchy/default/splash
+nr=/usr/local/share/netrunner-splash
+
+if ! grep -v '^#' "$nr/BASE" | (cd "$up/ui" && sha256sum --quiet --check --status) ||
+  [[ -z ${XDG_RUNTIME_DIR:-} ]]; then
+  exec "$up/greeter" "$@"
+fi
+
+dir=$XDG_RUNTIME_DIR/netrunner-greeter
+rm -rf "$dir"
+mkdir -p "$dir/ui"
+cp "$up"/ui/*.qml "$dir/ui/"
+cp "$nr"/ui/*.qml "$dir/ui/"
+sed "s#$up/ui/greeter.qml#$dir/ui/greeter.qml#g" "$up/greeter.lua" >"$dir/greeter.lua"
+sed "s#$up/greeter.lua#$dir/greeter.lua#g" "$up/greeter" >"$dir/greeter"
+exec bash "$dir/greeter" "$@"

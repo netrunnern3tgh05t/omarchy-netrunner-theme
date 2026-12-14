@@ -1,0 +1,4 @@
+# Omarchy files this overlay is based on (omarchy-settings 4.6.1).
+# The install hook only swaps ours in while these still match.
+f11d37eea0fecc36b53fc2ab4027c4f8af7bc993da154e7efc78256dafe21647  Splash.qml
+7b3ff249b9742fa39a4ba286e19acaf524efa64af420d437ba7ac9bb6054e4f7  Logo.qml

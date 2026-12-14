@@ -322,12 +322,18 @@ def scene_wordmark(cv):
     cv.rain(0.35, GREEN, 0.35)
     width = min(int(cv.cols * 0.74), 150)
     r0, c0, h, w = draw_wordmark(cv, int(cv.rows * 0.42), width)
-    tag = "// JACK IN . BREAK ICE . LEAVE NO TRACE //"
+    # dictionary entry under the logo (the screensaver's wordmark scene types the same)
+    head, pron = "net·run·ner", "/NET-run-er/   noun"
+    defs = ["1. one who jacks into the net and moves through it by hand, past the ICE.",
+            "2. a ghost in someone else's machine: there, and then never there."]
+    width = max(len(head) + 3 + len(pron), *(len(d) for d in defs))
     tr = r0 + h + 2
-    cv.clear(tr, 0, tr, cv.cols)
-    tc = (cv.cols - len(tag) - 14) // 2
-    cv.tag(tr, tc, tag, GREEN)
-    cv.tag(tr, tc + len(tag) + 3, "n3tgh05t", ORANGE)
+    tc = (cv.cols - width) // 2
+    cv.clear(tr, tc - 1, tr + 3, tc + width + 1)
+    cv.tag(tr, tc, head, RED)
+    cv.text(tr, tc + len(head) + 3, pron, DIM)
+    for i, d in enumerate(defs):
+        cv.text(tr + 2 + i, tc, d, GREEN if i == 0 else shade(GREEN, 0.8))
     cv.clear(r0 - 3, c0, r0 - 3, c0 + w)
     cv.tag(r0 - 3, c0, "NODE 07 // SECTOR 9", RED)
     cv.text(r0 - 3, c0 + w - 17, "SIGNAL ▂▃▅▆▇ 98%", shade(GREEN, 0.9))
@@ -406,7 +412,6 @@ def scene_tower(cv):
         else:
             cv.text(r, pc + 2, f"FL {fl+1:03d}", GREEN); cv.text(r, pc + 11, "██████████ OWNED", shade(GREEN, 0.8))
     cv.tag(pr1 + 2, pc, f"{breached}/{floors} FLOORS", GREEN)
-    cv.tag(pr1 + 2, pc + 18, "n3tgh05t", ORANGE)
     big = text_mask("58%", LATIN_BLACK, cols=int(C * 0.16))
     bh = big.shape[0] // 2
     cv.clear(R // 2 - bh // 2, 4, R // 2 + bh // 2 + 1, 4 + big.shape[1] // 2)
@@ -492,7 +497,6 @@ def scene_chip(cv):
     slice_glitch(cv, dr + 3 + 2 * ((dh - 8) // 3) - 2, dr + 3 + 2 * ((dh - 8) // 3) + 1, dc - 10, dc + dw + 10, 2, 8)
     cv.tag(dr - 3, dc, "CORE 06 // ROOTED", GREEN)
     cv.tag(dr - 3, dc + dw - 22, "THERMAL 97C", RED)
-    cv.tag(dr + dh + 2, dc + dw - 10, "n3tgh05t", ORANGE)
     frame_ticks(cv, shade(RED, 0.8))
 
 
@@ -687,7 +691,6 @@ def scene_globe(cv):
         if h > 8:
             cv.put(sr - 1, c, EIGHTHS[min(8, h - 8)], shade(GREEN, 0.8))
     cv.tag(2, 4, "3 UPLINKS CONVERGING", RED)
-    cv.tag(2, C - 18, "n3tgh05t", ORANGE)
     cv.text(4, 4, "LATENCY 12ms  //  HOPS 31  //  RELAY SAT-7", DIM)
     frame_ticks(cv, shade(RED, 0.8))
 
@@ -748,7 +751,6 @@ def scene_camera(cv):
     cv.tag(4, 6, "CAM 14 // LOBBY", RED)
     cv.text(4, 26, "● REC", BRED)
     cv.tag(7, 6, "FEED LOOPED", GREEN)
-    cv.tag(7, 21, "n3tgh05t", ORANGE)
     frame_ticks(cv, shade(RED, 0.8))
 
 
@@ -801,7 +803,6 @@ def scene_deck(cv):
         for w in range(3):
             cv.put(round(y) - 1 + w, round(x), "█", ORANGE if w != 1 else BORANGE)
     cv.tag(2, 4, "HEX-7 CYBERDECK // JACKED IN", GREEN)
-    cv.tag(2, C - 18, "n3tgh05t", ORANGE)
     cv.tag(R - 3, 4, "NEURAL LINK 98%", RED)
     frame_ticks(cv, shade(GREEN, 0.7))
 
@@ -913,7 +914,6 @@ def scene_killchain(cv):
         cv.text(lr + 3, x - 4, mark + st, col if not pend else shade(RED, 0.7))
     cv.tag(2, 4, "KILL CHAIN // OP NIGHTGLASS", RED)
     cv.text(2, 34, "STAGE 3/4  ▰▰▰▱", ORANGE)
-    cv.tag(2, C - 18, "n3tgh05t", ORANGE)
     cv.halftone(R - 7, 0, R - 1, C - 1, RED, 0.0, 0.7)
     frame_ticks(cv, shade(RED, 0.8))
 
@@ -981,11 +981,15 @@ def main():
     which = args[0]
     opts = dict(zip(args[1::2], args[2::2]))
     size = tuple(int(v) for v in opts.get("--size", "2560x1600").split("x"))
-    out = opts.get("--out", os.path.join(HERE, "..", "backgrounds"))
+    # Ultrawide renders live outside backgrounds/ so the wallpaper picker
+    # doesn't list every scene twice; INSTALL.md says how to swap them in.
+    wide = size[0] / size[1] > 2
+    out = opts.get("--out", os.path.normpath(os.path.join(HERE, "..", "extras", "ultrawide") if wide
+                                             else os.path.join(HERE, "..", "backgrounds")))
     seed = int(opts.get("--seed", 77))
     os.makedirs(out, exist_ok=True)
     names = list(SCENES) if which == "all" else [which]
-    prefix = "uw-" if size[0] / size[1] > 2 else ""
+    prefix = "uw-" if wide else ""
     for n in names:
         img = build(n, size, seed)
         path = os.path.join(out, f"{prefix}{FILES[n]}.png")
