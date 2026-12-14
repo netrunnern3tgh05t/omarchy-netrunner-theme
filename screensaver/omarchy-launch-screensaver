@@ -64,7 +64,8 @@ while read -r name height scale; do
 done < <(hyprctl monitors -j | jq -r '.[] | "\(.name) \(.height) \(.scale)"')
 
 # The player on each monitor exits on any key or mouse movement and closes the
-# others; wait until they are all gone.
-wait
-pids=()
+# others. Don't rely on that: as soon as any panel is gone, close the rest here
+# and bring the cursor back. Otherwise one panel left behind (say on a monitor
+# that is plugged in but switched off) keeps the cursor hidden indefinitely.
+wait -n
 finish
