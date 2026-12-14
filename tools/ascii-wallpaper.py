@@ -360,9 +360,12 @@ def scene_tower(cv):
     R, C = cv.rows, cv.cols
     cv.rain(0.25, GREEN, 0.3)
     skyline_back(cv, R)
-    tw = int(C * 0.26)
+    # Size the tower from the height, not the width: on a 32:9 screen a
+    # width-based tower comes out twice as wide and swamps the picture.
+    Wf = min(C, int(R * 3.1))
+    tw = int(Wf * 0.26)
     tc = int(C * 0.40) - tw // 2
-    top = 6
+    top = 6 if C <= R * 3.1 else int(R * 0.22)
     floors = (R - top - 2) // 2
     breached = int(floors * 0.58)
     for f in range(floors):
@@ -412,7 +415,7 @@ def scene_tower(cv):
         else:
             cv.text(r, pc + 2, f"FL {fl+1:03d}", GREEN); cv.text(r, pc + 11, "██████████ OWNED", shade(GREEN, 0.8))
     cv.tag(pr1 + 2, pc, f"{breached}/{floors} FLOORS", GREEN)
-    big = text_mask("58%", LATIN_BLACK, cols=int(C * 0.16))
+    big = text_mask("58%", LATIN_BLACK, cols=int(Wf * 0.16))
     bh = big.shape[0] // 2
     cv.clear(R // 2 - bh // 2, 4, R // 2 + bh // 2 + 1, 4 + big.shape[1] // 2)
     blit(cv, R // 2 - bh // 2, 6, big, GREEN, data_k=0.12, data_col=BGREEN, edge=BGREEN)
@@ -861,7 +864,8 @@ def scene_killchain(cv):
     n = len(stages)
     span = (C - 16) // n
     lane = int(R * 0.67)
-    ih = int(R * 0.34)
+    # Smaller icons on 32:9, where the long lane already fills the width.
+    ih = int(R * (0.34 if C <= R * 3.1 else 0.24))
     iw = min(span - 10, int(ih * CH / CW * 1.0))
     xs = [8 + span * i + span // 2 for i in range(n)]
     # lane: done green, active stretch orange, pending dim red dashes
@@ -981,15 +985,22 @@ def main():
     which = args[0]
     opts = dict(zip(args[1::2], args[2::2]))
     size = tuple(int(v) for v in opts.get("--size", "2560x1600").split("x"))
-    # Ultrawide renders live outside backgrounds/ so the wallpaper picker
-    # doesn't list every scene twice; INSTALL.md says how to swap them in.
-    wide = size[0] / size[1] > 2
-    out = opts.get("--out", os.path.normpath(os.path.join(HERE, "..", "extras", "ultrawide") if wide
-                                             else os.path.join(HERE, "..", "backgrounds")))
+    # Wide renders live outside backgrounds/ so the wallpaper picker doesn't
+    # list every scene twice; INSTALL.md says how to swap them in.
+    #   ratio <= 2      -> backgrounds/        (16:10 default set)
+    #   2 < ratio < 3   -> extras/ultrawide/   uw-*  (21:9, e.g. 3440x1440)
+    #   ratio >= 3      -> extras/superwide/   sw-*  (32:9, e.g. 5120x1440)
+    ratio = size[0] / size[1]
+    if ratio >= 3:
+        folder, prefix = os.path.join("extras", "superwide"), "sw-"
+    elif ratio > 2:
+        folder, prefix = os.path.join("extras", "ultrawide"), "uw-"
+    else:
+        folder, prefix = "backgrounds", ""
+    out = opts.get("--out", os.path.normpath(os.path.join(HERE, "..", folder)))
     seed = int(opts.get("--seed", 77))
     os.makedirs(out, exist_ok=True)
     names = list(SCENES) if which == "all" else [which]
-    prefix = "uw-" if wide else ""
     for n in names:
         img = build(n, size, seed)
         path = os.path.join(out, f"{prefix}{FILES[n]}.png")

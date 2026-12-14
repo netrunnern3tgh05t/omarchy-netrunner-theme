@@ -232,14 +232,25 @@ Undo everything (rebuilds the boot image):
 
 ## 4b. Ultrawide monitor (optional)
 
-The wallpapers are 2560×1600. On a 21:9 screen Omarchy crops their top and
-bottom; `extras/ultrawide/` has all 8 drawn for 3440×1440 instead. Swap them in
-on that machine. Run `git checkout backgrounds` in the theme folder before
-updating it, or the pull stops on the changed files:
+The wallpapers are 2560×1600. On a wider screen Omarchy scales them up to fill
+the width and crops the top and bottom, which looks zoomed in. Two wide sets
+are kept out of the picker; use the one that matches the screen:
+
+| Screen | Folder | Size |
+|---|---|---|
+| 21:9 ultrawide | `extras/ultrawide/` (`uw-*`) | 3440×1440 |
+| 32:9 super-ultrawide | `extras/superwide/` (`sw-*`) | 5120×1440 |
+
+Swap them in on that machine. Run `git checkout backgrounds` in the theme
+folder before updating it, or the pull stops on the changed files; copy the set
+in again afterwards.
 
 ```bash
 cd ~/.config/omarchy/themes/netrunner
+# 21:9
 for f in extras/ultrawide/uw-*.png; do cp "$f" "backgrounds/${f##*/uw-}"; done
+# or 32:9
+for f in extras/superwide/sw-*.png; do cp "$f" "backgrounds/${f##*/sw-}"; done
 omarchy theme set netrunner
 ```
 
@@ -325,4 +336,4 @@ omarchy theme remove netrunner
 ## Regenerating the art (maintainers)
 
 See the README: `tools/wordmark.py` (wordmark text and SVG) and
-`tools/ascii-wallpaper.py` (needs `uv`; renders the eight block-ASCII wallpapers).
+`tools/ascii-wallpaper.py` (needs `uv`; renders the eight block-ASCII wallpapers, plus the 21:9 and 32:9 sets).
