@@ -15,7 +15,7 @@ Repository: `https://github.com/netrunnern3tgh05t/omarchy-netrunner-theme`
 | Screensaver launcher (stand-in for `omarchy-launch-screensaver`) | `~/.local/share/omarchy-netrunner/bin/omarchy-launch-screensaver` | `install.sh` | no |
 | `python-numpy` (the screensaver renderer needs it) | system package | `install.sh`, via `omarchy-pkg-add`, only if missing | asks for your password if missing |
 | Hyprland PATH module (lets the launcher win) | `~/.config/hypr/netrunner.lua` plus one line in `~/.config/hypr/hyprland.lua` | `install.sh` | no |
-| Boot splash (Plymouth) + login screen (SDDM) | `/usr/share/plymouth/themes/omarchy/`, `/usr/share/sddm/themes/omarchy/` | `extras/apply-boot-screens.sh` | **yes** |
+| Boot splash, unlock prompt, login screen, shutdown picture | `/usr/local/share/netrunner-splash/`, `/etc/initcpio/install/netrunner-splash`, `/etc/mkinitcpio.conf.d/zz-netrunner-splash.conf`, `/etc/greetd/config.toml`, `netrunner-shutdown-icon.path` | `extras/apply-boot-screens.sh` | **yes** |
 
 The branding hook and the screensaver only act while `netrunner` is the current
 theme. Switching to another theme brings back Omarchy's stock screensaver and
@@ -169,44 +169,89 @@ pgrep -f netrunner-player || echo "screensaver closed"
 Without moving the mouse, the player renders headless frames for debugging:
 `~/.config/omarchy/themes/netrunner/screensaver/netrunner-player --dump /tmp/f.npz --scene worm`.
 
-## 4. Boot splash and login screen (optional, sudo)
+## 4. Boot splash, login and shutdown screens (optional, sudo)
 
-This repaints the Plymouth boot splash (including the disk-encryption password
-prompt) and the SDDM login screen: graphite background, orange NETRUNNER logo,
-teal password field. It uses Omarchy's own `omarchy-plymouth-set`, which
-rebuilds the initramfs/UKI. That takes about a minute and prints a lot of
-`mkinitcpio` output; the `Possibly missing firmware` warnings are normal.
+On Omarchy 4.6+ the boot splash and disk-unlock prompt are a Quickshell app
+inside the boot image, the login screen uses the same QML under greetd, and
+the shutdown screen is Plymouth showing one picture. This step:
 
-**The user must run this** (sudo password):
+- adds a boot-image hook, `netrunner-splash`, that swaps in Netrunner's
+  `Logo.qml` (a jack-in boot log, then the wordmark decrypts) and
+  `Splash.qml` (a terminal-style `> DECRYPT KEY:` prompt), and rebuilds the
+  boot image (about a minute of `mkinitcpio` output);
+- points greetd's login screen at a wrapper with the same look;
+- installs the `NETRUNNER // JACKING OUT` shutdown picture, plus a systemd
+  path unit that puts it back whenever Omarchy rewrites it on a theme change.
+
+Nothing under `/usr/share/omarchy` is touched. Colours still follow the active
+theme. If an Omarchy update changes its splash files, the hook and the login
+wrapper fall back to Omarchy's look by themselves until this theme is updated
+(`extras/splash/BASE` holds the versions the overlay matches). If the splash
+ever fails to start, Omarchy asks for the disk password on the console.
+
+Preview it on the desktop first (full-screen for about 12 seconds; Escape ends
+it; no sudo):
+
+```bash
+~/Work/omarchy-netrunner-theme/extras/apply-boot-screens.sh --preview
+```
+
+**The user must run the install** (sudo password):
 
 ```bash
 ~/Work/omarchy-netrunner-theme/extras/apply-boot-screens.sh
 ```
 
-It should end with lines like `Initcpio image generation successful` and
-`Updated: /boot/limine.conf`.
-
 ### 4a. Verify (no sudo needed)
 
 ```bash
-cmp /usr/share/plymouth/themes/omarchy/logo.png ~/Work/omarchy-netrunner-theme/unlock.png && echo "splash logo ok"
-cmp /usr/share/sddm/themes/omarchy/logo.png     ~/Work/omarchy-netrunner-theme/unlock.png && echo "login logo ok"
-grep SetBackgroundTopColor /usr/share/plymouth/themes/omarchy/omarchy.script
-#   -> Window.SetBackgroundTopColor(0.102, 0.114, 0.125);   (stock Omarchy is 0.101, 0.105, 0.149)
-grep -o '#1a1d20' /usr/share/sddm/themes/omarchy/Main.qml
-#   -> #1a1d20
+test -f /etc/initcpio/install/netrunner-splash && echo "hook installed"
+grep -o 'netrunner-splash/greeter' /etc/greetd/config.toml
+#   -> netrunner-splash/greeter
+systemctl is-enabled netrunner-shutdown-icon.path
+#   -> enabled
+cmp /var/lib/omarchy/login/shutdown.png ~/Work/omarchy-netrunner-theme/extras/splash/shutdown.png && echo "shutdown picture ok"
 ```
 
-If `cmp` reports a difference, the script didn't complete. Ask the user for its
-output. The user sees the result on the next logout (login screen) and the next
-reboot (splash).
+After login, Omarchy keeps a copy of the splash on screen until the desktop
+has loaded (its startup cover). `install.sh` already gives that the same look,
+with no sudo: a `quickshell` stand-in next to the screensaver launcher runs
+Netrunner's copy of the cover for that one call and passes every other call
+to `/usr/bin/quickshell`. If an Omarchy update changes the cover, Omarchy's
+own shows until this theme is updated (`extras/splash/cover/BASE`).
+
+The splash shows at the next boot, the shutdown picture at the next shutdown
+or reboot. `omarchy-system-login` rewrites greetd's configuration, so run this
+step again after changing login settings.
+
+Undo everything (rebuilds the boot image):
+
+```bash
+~/Work/omarchy-netrunner-theme/extras/apply-boot-screens.sh --reset
+```
+
+## 4b. Ultrawide monitor (optional)
+
+The wallpapers are 2560×1600. On a 21:9 screen Omarchy crops their top and
+bottom; `extras/ultrawide/` has all 8 drawn for 3440×1440 instead. Swap them in
+on that machine. Run `git checkout backgrounds` in the theme folder before
+updating it, or the pull stops on the changed files:
+
+```bash
+cd ~/.config/omarchy/themes/netrunner
+for f in extras/ultrawide/uw-*.png; do cp "$f" "backgrounds/${f##*/uw-}"; done
+omarchy theme set netrunner
+```
 
 ## 5. Lock screen
 
-Nothing to install. Omarchy's lock (`omarchy system lock`) is the blurred
-wallpaper plus a password field. Its colours come from the theme: graphite
-field, orange→teal gradient border, red on a wrong password. Omarchy's lock has
-no logo slot, so the NETRUNNER logo doesn't appear there. That's by design.
+Nothing to install: the theme ships `shell.lock.toml`, which Omarchy merges
+into the lock screen's colours when the theme is set. The password card is
+near-black with green text, a red→green border (heavier along the bottom)
+while typing, and red on a wrong password; the wallpaper behind it is blurred.
+Omarchy only lets its own lock plugin handle the password, so the layout, the
+"Enter Password" text and the missing logo can't be changed by a theme. Check it
+without locking: `omarchy-shell lock preview`, then `omarchy-shell lock hidePreview`.
 
 ## 6. fastfetch (only if the installer printed a NOTE)
 
@@ -229,7 +274,7 @@ fastfetch   # logo should read NETRUNNER
 
 The sed rewrites every `"source"` key; check there's only one first (the grep
 above). fastfetch's text colours use the terminal's ANSI green/blue, which come
-out teal and steel-blue in this theme. That's expected.
+out green and steel-blue in this theme. That's expected.
 
 ## Switching themes
 
@@ -251,7 +296,7 @@ git -C ~/Work/omarchy-netrunner-theme pull       # the clone must have no local 
 omarchy theme set netrunner                     # re-apply so regenerated configs pick up colour changes
 ```
 
-If `unlock.png` changed, re-run step 4.
+If `extras/splash/` changed, re-run step 4.
 
 ## Uninstalling
 
@@ -273,7 +318,8 @@ omarchy theme remove netrunner
 | Screensaver doesn't close on a media key or touchscreen tap | Known gap: Omarchy only stops its own screensaver on input it didn't see. Move the mouse or press a normal key. |
 | `about` / fastfetch still shows the old logo | Check the hook exists and is executable (`~/.config/omarchy/hooks/theme-set.d/netrunner-branding`), then `omarchy theme set netrunner`. For fastfetch see step 6. |
 | `hyprctl configerrors` mentions netrunner | Run `install.sh --uninstall` to remove the line, then report the error. |
-| Splash/login still stock after step 4 | The script didn't complete (wrong password, or cancelled). Re-run it and check 4a. |
+| Splash/login still stock after step 4 | The script didn't complete, or an Omarchy update changed its splash files (the rebuild prints `netrunner-splash: Omarchy's splash changed`). Update the theme and re-run step 4. |
+| Disk password asked on a text console at boot | The splash failed to start. Run `extras/apply-boot-screens.sh --reset` and report it. |
 | `omarchy-launch-screensaver force` dies right away when run by an agent | Your own command line contains a screensaver window class; see "Rules for agents". |
 
 ## Regenerating the art (maintainers)

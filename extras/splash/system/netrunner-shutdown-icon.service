@@ -1,0 +1,7 @@
+[Unit]
+Description=Netrunner shutdown picture (omarchy-netrunner-theme)
+
+[Service]
+Type=oneshot
+# Omarchy rewrites the shutdown icon on theme changes; put Netrunner's back.
+ExecStart=/bin/sh -c 'cmp -s /usr/local/share/netrunner-splash/shutdown.png /var/lib/omarchy/login/shutdown.png || install -m 644 /usr/local/share/netrunner-splash/shutdown.png /var/lib/omarchy/login/shutdown.png'

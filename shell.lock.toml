@@ -1,0 +1,16 @@
+[lock]
+# Netrunner lock screen: a terminal-style card, green text on near-black,
+# red→green border while typing, red on a wrong password. Omarchy merges
+# this over the [lock] section it generates from colors.toml.
+background       = "#111315"
+background-alpha = 0.92
+text             = "#4cc26a"
+placeholder      = "#3a7a4c"
+text-error       = "#f0524a"
+border           = "#2c3236"
+border-active    = "rgba(f0524aee) rgba(4cc26aee) 45deg"
+border-error     = "#f0524a"
+border-alpha     = 1.0
+border-width     = "1 1 3 1"
+selection        = "#ff8c1a"
+selection-alpha  = 0.45

@@ -1,0 +1,32 @@
+#!/bin/bash
+# omarchy-netrunner-theme: swaps Netrunner's Logo.qml and Splash.qml into the
+# Omarchy boot splash (the omarchy-splash hook) when the boot image is built.
+# Installed as /etc/initcpio/install/netrunner-splash by
+# extras/apply-boot-screens.sh; its files live in /usr/local/share/netrunner-splash.
+#
+# Only while Omarchy's own Splash.qml and Logo.qml are the versions the
+# overlay was made from (BASE): after an Omarchy update that changes them, the
+# image keeps Omarchy's look until the theme catches up, so the unlock prompt
+# never runs mismatched code.
+
+build() {
+  local nr=/usr/local/share/netrunner-splash up=/usr/share/omarchy/default/splash/ui
+
+  if [[ " ${HOOKS[*]} " != *" omarchy-splash "* ]]; then
+    warning "netrunner-splash: no omarchy-splash hook in HOOKS; nothing to restyle"
+    return 0
+  fi
+  if ! grep -v '^#' "$nr/BASE" | (cd "$up" && sha256sum --quiet --check --status); then
+    warning "netrunner-splash: Omarchy's splash changed since Netrunner's overlay was made; keeping Omarchy's look"
+    return 0
+  fi
+  add_file "$nr/ui/Logo.qml" /usr/lib/omarchy-splash/ui/Logo.qml 644
+  add_file "$nr/ui/Splash.qml" /usr/lib/omarchy-splash/ui/Splash.qml 644
+}
+
+help() {
+  cat <<HELPEOF
+Restyles the Omarchy boot splash with the Netrunner theme's logo and unlock
+prompt. Goes after omarchy-splash in HOOKS.
+HELPEOF
+}

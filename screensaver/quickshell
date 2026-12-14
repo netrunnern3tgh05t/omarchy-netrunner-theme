@@ -1,0 +1,33 @@
+#!/bin/bash
+# omarchy-netrunner-theme: Netrunner's look for the session startup cover.
+#
+# Omarchy's omarchy-launch-shell shows a startup cover at login (its boot
+# splash logo and progress bar, until the desktop is ready) by running
+#   quickshell -n -p $OMARCHY_PATH/shell/startup-cover.qml
+# This stand-in sits ahead of /usr/bin on the PATH of what Hyprland starts
+# (see install.sh). For that one call, while Netrunner is the current theme and
+# Omarchy's cover is still the version Netrunner's copy was made from, it runs
+# Netrunner's copy instead. Every other call goes straight to the real quickshell.
+
+real=/usr/bin/quickshell
+omarchy=${OMARCHY_PATH:-/usr/share/omarchy}
+share=$HOME/.local/share/omarchy-netrunner/splash
+state=${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/current/theme.name
+
+if [[ $# -eq 3 && $1 == -n && $2 == -p && $3 == "$omarchy/shell/startup-cover.qml" &&
+  -n ${XDG_RUNTIME_DIR:-} && -f $share/startup-cover.qml && -f $share/Logo.qml &&
+  $(cat "$state" 2>/dev/null) == netrunner ]] &&
+  grep -v '^#' "$share/BASE" 2>/dev/null | (cd "$omarchy/shell" && sha256sum --quiet --check --status); then
+  # Omarchy's shell folder, linked entry by entry, with the cover swapped:
+  # the copy's qs.* imports still resolve to Omarchy's own modules.
+  dir=$XDG_RUNTIME_DIR/netrunner-cover
+  rm -rf "$dir"
+  mkdir -p "$dir/netrunner"
+  for entry in "$omarchy"/shell/*; do
+    [[ ${entry##*/} == startup-cover.qml ]] || ln -s "$entry" "$dir/${entry##*/}"
+  done
+  cp "$share/startup-cover.qml" "$dir/startup-cover.qml"
+  cp "$share/Logo.qml" "$dir/netrunner/Logo.qml"
+  exec "$real" -n -p "$dir/startup-cover.qml"
+fi
+exec "$real" "$@"
